@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -49,16 +50,12 @@ type Server struct {
 // New wires the server.
 func New(cfg *config.Config) (*Server, error) {
 	sh := shares.New(cfg)
-	paths := []string{sh.Root()}
-	for _, r := range cfg.Remotes {
-		paths = append(paths, sh.MountPoint(r))
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
 		cfg:       cfg,
 		smb:       samba.New(cfg),
 		shares:    sh,
-		stats:     stats.New(cfg.Stats.HistoryLen, paths),
+		stats:     stats.New(cfg.Stats.HistoryLen),
 		sessions:  newSessions(),
 		ctx:       ctx,
 		cancel:    cancel,
@@ -248,16 +245,53 @@ func (s *Server) requireAuthentication(w http.ResponseWriter, r *http.Request) b
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
-	snap := s.stats.Sample()
+	root := filepath.Clean(s.shares.Root())
+	remotes := s.shares.Statuses()
+	snap := s.stats.Sample(s.overviewDiskPaths(root, remotes))
 	writeJSON(w, map[string]any{
 		"service": s.smb.Status(),
 		"smb_ip":  s.cfg.SMB.ListenIP,
 		"share":   s.cfg.SMB.ShareName,
-		"root":    s.shares.Root(),
+		"root":    root,
 		"stats":   snap,
-		"remotes": s.shares.Statuses(),
+		"remotes": remotes,
 		"version": Version,
 	})
+}
+
+func (s *Server) overviewDiskPaths(root string, remotes []shares.Status) []string {
+	var paths []string
+	folderDisks := map[string]bool{}
+	if s.cfg.SMB.AggregateDisabled {
+		_, active := s.diskShares(s.cfg, s.tm.bindings)
+		for path := range samba.FolderShares(s.cfg, active) {
+			dir, _, _ := strings.Cut(path, "/")
+			folderDisks[dir] = true
+		}
+	} else {
+		paths = append(paths, root)
+	}
+
+	mounted := make(map[string]bool, len(remotes))
+	for _, remote := range remotes {
+		mounted[remote.Target] = remote.Mounted
+	}
+	for _, remote := range s.cfg.Remotes {
+		dir := s.shares.Directory(remote)
+		path := filepath.Join(root, dir)
+		if remote.Enabled && mounted[path] && (!s.cfg.SMB.AggregateDisabled || folderDisks[dir]) {
+			paths = append(paths, path)
+		}
+	}
+	for _, disk := range s.cfg.Disks() {
+		path := filepath.Join(root, disk.Directory)
+		if disk.Publish && s.tm.bindings[path] != nil && (!s.cfg.SMB.AggregateDisabled || folderDisks[disk.Directory]) {
+			if mounted, err := timemachine.IsMount(path); err == nil && mounted {
+				paths = append(paths, path)
+			}
+		}
+	}
+	return paths
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
@@ -468,11 +502,6 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	if err := s.reconfigureSamba(ctx, false); err != nil {
 		errs = append(errs, err)
 	}
-	paths := []string{s.shares.Root()}
-	for _, rm := range s.cfg.Remotes {
-		paths = append(paths, s.shares.MountPoint(rm))
-	}
-	s.stats.SetSharePaths(paths)
 	msgs := make([]string, 0, len(errs))
 	for _, e := range errs {
 		msgs = append(msgs, e.Error())

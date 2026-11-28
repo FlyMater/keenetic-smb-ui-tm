@@ -13,13 +13,13 @@ document.addEventListener('click', (event) => {
 // Which toolbar controls make sense on which page. "Обновить" only where data is
 // live, "Применить" only where settings are written to smb.conf.
 const TOOLBAR = {
-  refresh: ['overview', 'shares', 'users', 'stats'],
+  refresh: ['overview', 'shares', 'users'],
   apply: ['shares', 'settings'],
 };
 
 const VIEW_TITLES = {
   overview: 'Обзор', smb: 'SMB-сервер', shares: 'Общие диски', users: 'Пользователи',
-  acl: 'Доступ к папкам', stats: 'Статистика', logs: 'Логи', settings: 'Настройки',
+  acl: 'Доступ к папкам', logs: 'Логи', settings: 'Настройки',
 };
 
 async function api(path, opts = {}) {
@@ -82,8 +82,10 @@ async function doLogin(ev) {
 function show(view) {
   const backupLink = view === 'timemachine';
   if (backupLink) view = 'smb';
+  if (view === 'stats') view = 'overview';
   if (!VIEW_TITLES[view]) view = 'overview';
   state.view = view;
+  $('main').classList.toggle('main-overview', view === 'overview');
   if (location.hash !== '#' + view) history.replaceState(null, '', '#' + view);
   document.querySelectorAll('.nav').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   document.querySelectorAll('.view').forEach((s) => s.classList.toggle('active', s.id === `view-${view}`));
@@ -122,7 +124,7 @@ function setAutoRefresh(on) {
 
 function currentView() {
   const v = (location.hash || '').replace('#', '');
-  return v === 'timemachine' || VIEW_TITLES[v] ? v : 'overview';
+  return v === 'timemachine' || v === 'stats' || VIEW_TITLES[v] ? v : null;
 }
 
 
@@ -227,7 +229,7 @@ async function initI18n() {
 
 function fmtBytes(n) {
   if (!n) return '0 B';
-  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const u = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
   let i = 0, v = n;
   while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
   return `${v.toFixed(v >= 100 ? 0 : 1)} ${u[i]}`;
@@ -235,7 +237,8 @@ function fmtBytes(n) {
 
 function fmtUptime(sec) {
   const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
-  return d > 0 ? `${d}д ${h}ч` : h > 0 ? `${h}ч ${m}м` : `${m}м`;
+  if (d > 0) return `${d}${t('д')} ${h}${t('ч')}`;
+  return h > 0 ? `${h}${t('ч')} ${m}${t('м')}` : `${m}${t('м')}`;
 }
 
 function sparkline(el, series, max, color, unit) {
@@ -266,6 +269,42 @@ function sparkline(el, series, max, color, unit) {
     `<text x="${w - pad.r}" y="${pad.t + 9}" text-anchor="end">${last.toFixed(unit === '%' ? 0 : 1)}${unit || ''}</text>`;
 }
 
+function renderOverviewDisks(disks, root, share) {
+  const rows = $('ov-disks');
+  rows.replaceChildren();
+  if (!disks.length) {
+    const cell = rows.insertRow().insertCell();
+    cell.colSpan = 4;
+    cell.className = 'hint';
+    cell.textContent = 'нет данных';
+    return;
+  }
+  for (const disk of disks) {
+    const row = rows.insertRow();
+    const name = row.insertCell();
+    name.className = 'diskname';
+    name.title = disk.path;
+    name.textContent = disk.path === root
+      ? t('Корень шары') + ' (' + share + ')'
+      : disk.path.slice(disk.path.lastIndexOf('/') + 1);
+
+    const used = row.insertCell();
+    const usage = document.createElement('div');
+    usage.className = 'diskrow';
+    const bar = document.createElement('div');
+    bar.className = 'diskbar';
+    bar.setAttribute('aria-hidden', 'true');
+    bar.appendChild(document.createElement('i')).style.width = disk.used_pc + '%';
+    const percent = document.createElement('span');
+    percent.className = 'pill ' + (disk.used_pc > 90 ? 'err' : disk.used_pc > 75 ? 'warn' : 'ok');
+    percent.textContent = disk.used_pc + '%';
+    usage.append(bar, fmtBytes(disk.used), percent);
+    used.appendChild(usage);
+    row.insertCell().textContent = fmtBytes(disk.free);
+    row.insertCell().textContent = fmtBytes(disk.total);
+  }
+}
+
 async function refresh() {
   try {
     const st = await api('/api/status');
@@ -280,6 +319,7 @@ async function refresh() {
     $('ov-ip').textContent = st.smb_ip + ':445';
     $('ov-share').textContent = '\\\\' + st.smb_ip + '\\' + st.share;
     $('ov-root').textContent = st.root;
+    $('ov-root').title = st.root;
     $('ov-sessions').textContent = s.sessions;
     $('ov-net').innerHTML = `<span class="rx">↓ ${s.rx_kbps.toFixed(0)}</span> <span class="tx">↑ ${s.tx_kbps.toFixed(0)}</span> <small>КБ/с</small>`;
 
@@ -288,23 +328,13 @@ async function refresh() {
     const netMax = Math.max(64, ...hist.map((p) => Math.max(p.rx_kbps, p.tx_kbps))) * 1.2;
     sparkline($('chart-load'), hist.map((p) => p.load1), loadMax, '#4ea1ff', '');
     sparkline($('chart-net'), hist.map((p) => p.rx_kbps), netMax, '#3ddc97', '');
-    sparkline($('chart-load2'), hist.map((p) => p.load1), Math.max(1, ...hist.map((p) => p.load1)) * 1.2, '#7b5cff', '');
 
     $('st-uptime').textContent = fmtUptime(s.uptime_sec);
     $('st-load').textContent = s.load.map((v) => v.toFixed(2)).join(' / ');
     $('st-mem').textContent = `${s.mem_used_pc.toFixed(0)}%`;
     $('st-membar').style.width = s.mem_used_pc + '%';
-    $('st-sessions').textContent = s.sessions;
 
-    const shorten = (p) => p.replace(/^\/opt\/var\/keenetic-smb-ui\/share\/?/, '') || 'all';
-    $('ov-disks').innerHTML = (s.disks || []).map((d) => {
-      const cls = d.used_pc > 90 ? 'err' : d.used_pc > 75 ? 'warn' : 'ok';
-      return `<tr><td><span class="diskname" title="${d.path}">${shorten(d.path)}</span></td>` +
-        `<td><div class="diskrow"><div class="diskbar"><i style="width:${d.used_pc}%"></i></div>` +
-        `<span>${fmtBytes(d.used)} · ${d.used_pc}%</span></div></td>` +
-        `<td>${fmtBytes(d.free)}</td>` +
-        `<td><span class="pill ${cls}">${d.used_pc}%</span></td></tr>`;
-    }).join('') || '<tr><td colspan="4" class="hint">нет данных</td></tr>';
+    renderOverviewDisks(s.disks || [], st.root, st.share);
 
     if (state.view === 'shares') renderRemoteStatus(st.remotes);
     applyI18n(document.body);
@@ -623,8 +653,8 @@ async function startApp() {
     box.onchange = () => setAutoRefresh(box.checked);
   }
   window.addEventListener('hashchange', () => {
-    const v = (location.hash || '').replace('#', '');
-    if (v && v !== state.view && (v === 'timemachine' || VIEW_TITLES[v])) show(v);
+    const view = currentView();
+    if (view && view !== state.view) show(view);
   });
   $('remote-add').onclick = () => $('remotes').appendChild(rowRemote());
   $('user-add').onclick = () => $('users').appendChild(rowUser());
@@ -764,7 +794,7 @@ async function startApp() {
     refresh();
   };
   await refresh();
-  show(currentView());
+  show(currentView() || 'overview');
   setAutoRefresh(state.autorefresh);
 }
 
