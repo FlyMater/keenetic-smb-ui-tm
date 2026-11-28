@@ -34,7 +34,6 @@
       <button class="nav" data-view="shares">Общие диски</button>
       <button class="nav" data-view="users">Пользователи</button>
       <button class="nav" data-view="acl">Доступ к папкам</button>
-      <button class="nav" data-view="stats">Статистика</button>
       <button class="nav" data-view="logs">Логи</button>
       <button class="nav" data-view="settings">Настройки</button>
     </nav>
@@ -46,7 +45,7 @@
     </div>
   </aside>
 
-  <main class="main" id="main">
+  <main class="main main-overview" id="main">
     <header class="top">
       <h1 id="title">Обзор</h1>
       <div class="top-actions">
@@ -56,17 +55,27 @@
     </header>
 
     <section class="view active" id="view-overview">
-      <div class="cards">
+      <div class="cards overview-smb">
         <article class="card"><h3>SMB-сервер</h3><p class="big" id="ov-service">—</p><p class="hint" id="ov-ip">—</p></article>
         <article class="card"><h3>Шара</h3><p class="big" id="ov-share">—</p><p class="hint" id="ov-root">—</p></article>
         <article class="card"><h3>Сессии</h3><p class="big" id="ov-sessions">—</p><p class="hint">активных SMB-подключений</p></article>
         <article class="card"><h3>Сеть</h3><p class="big" id="ov-net">—</p><p class="hint">входящий / исходящий</p></article>
       </div>
-      <div class="cols">
-        <article class="card wide"><h3>Нагрузка</h3><svg id="chart-load" class="chart" viewBox="0 0 600 140" preserveAspectRatio="none"></svg></article>
-        <article class="card wide"><h3>Трафик, КБ/с</h3><svg id="chart-net" class="chart" viewBox="0 0 600 140" preserveAspectRatio="none"></svg></article>
+      <div class="cards overview-system">
+        <article class="card"><h3>Время работы роутера</h3><p class="big" id="st-uptime">—</p></article>
+        <article class="card"><h3>Средняя нагрузка за 1 / 5 / 15 мин</h3><p class="big" id="st-load">—</p></article>
+        <article class="card"><h3>Память</h3><p class="big" id="st-mem">—</p><div class="bar" aria-hidden="true"><i id="st-membar"></i></div></article>
       </div>
-      <article class="card"><h3>Диски в шаре</h3><div class="tablewrap"><table class="tbl"><thead><tr><th>Точка</th><th>Использовано</th><th>Свободно</th><th></th></tr></thead><tbody id="ov-disks"></tbody></table></div></article>
+      <div class="cols overview-charts">
+        <article class="card wide"><h3>Нагрузка</h3><svg id="chart-load" class="chart" viewBox="0 0 600 140" preserveAspectRatio="none"></svg></article>
+        <article class="card wide"><h3>Входящий трафик, КБ/с</h3><svg id="chart-net" class="chart" viewBox="0 0 600 140" preserveAspectRatio="none"></svg></article>
+      </div>
+      <article class="card overview-disks">
+        <h3 id="ov-disks-title">Диски в шаре</h3>
+        <div class="tablewrap" tabindex="0" role="region" aria-labelledby="ov-disks-title">
+          <table class="tbl"><thead><tr><th>Точка</th><th>Использовано</th><th>Свободно</th><th>Всего</th></tr></thead><tbody id="ov-disks"></tbody></table>
+        </div>
+      </article>
     </section>
 
     <section class="view" id="view-smb">
@@ -279,16 +288,6 @@
       </div>
     </section>
 
-    <section class="view" id="view-stats">
-      <div class="cards">
-        <article class="card"><h3>Uptime</h3><p class="big" id="st-uptime">—</p></article>
-        <article class="card"><h3>Load average</h3><p class="big" id="st-load">—</p></article>
-        <article class="card"><h3>Память</h3><p class="big" id="st-mem">—</p><div class="bar"><i id="st-membar"></i></div></article>
-        <article class="card"><h3>Сессии</h3><p class="big" id="st-sessions">—</p></article>
-      </div>
-      <article class="card wide"><h3>История нагрузки</h3><svg id="chart-load2" class="chart" viewBox="0 0 600 180" preserveAspectRatio="none"></svg></article>
-    </section>
-
     <section class="view" id="view-logs">
       <article class="card wide"><h3>samba.log</h3><pre id="logs" class="code"></pre></article>
     </section>
@@ -328,7 +327,7 @@
           <span class="track" aria-hidden="true"></span>
           <span class="switch-label">Обновлять данные по таймеру</span>
         </label>
-        <p class="hint">Включает опрос панели раз в 5 секунд на страницах «Обзор», «Общие диски» и «Статистика». Выбор хранится в браузере.</p>
+        <p class="hint">Включает автоматическое обновление данных панели раз в 5 секунд. Выбор хранится в браузере.</p>
       </article>
       <article class="card wide">
         <h3>Язык интерфейса</h3>

@@ -88,18 +88,17 @@ The panel serves its embedded UI assets over the local network.
 
 | Section | What it does |
 |---|---|
-| **Overview** | server state, share path, sessions, traffic, load/traffic charts, disk usage |
+| **Overview** | SMB status and share path, sessions, traffic, disk usage, router uptime, memory, load averages, and load/traffic charts |
 | **SMB server** | IP, bridge, workgroup, server name, share name/path, ports, protocols, guest, read-only, `force user`, extra `smb.conf` lines, start/stop/restart, config preview, USB disk selection and Time Machine targets |
 | **Disks** | add or edit remote shares, enable them, set read-only mode, and check mount status |
 | **Users** | SMB accounts, per-user password and read-only, one-click import from NDMS |
 | **Folder access** | «Files and folders» dialog: folder tree with sizes, create folder, per-user read/write/deny with inheritance |
-| **Statistics** | uptime, load, memory, network, SMB sessions, history chart |
 | **Logs** | tail of the managed `samba.log` |
 | **Settings** | panel credentials, listen address, read-only mode, stats sampling, updates |
 
 - **Deep links**: every section has its own hash (`#overview`, `#smb`, `#shares`,
-  `#users`, `#acl`, `#stats`, `#logs`, `#settings`), so a refresh keeps you where you
-  were and links can be shared.
+  `#users`, `#acl`, `#logs`, `#settings`), so a refresh keeps you where you
+  were and links can be shared. Existing `#stats` links open Overview.
 - **Auto-refresh switch**: turn the 5-second polling on or off; the choice is stored in
   the browser.
 - **Languages**: the UI ships Russian and English. Dictionaries are plain JSON files

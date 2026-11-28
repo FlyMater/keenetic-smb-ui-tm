@@ -14,12 +14,12 @@ import (
 
 // Point is one sample of the timeline shown in the UI.
 type Point struct {
-	TS      int64   `json:"ts"`
-	Load1   float64 `json:"load1"`
-	MemUsed float64 `json:"mem_used"` // percent
-	RxKBps  float64 `json:"rx_kbps"`
-	TxKBps  float64 `json:"tx_kbps"`
-	Sessions int    `json:"sessions"`
+	TS       int64   `json:"ts"`
+	Load1    float64 `json:"load1"`
+	MemUsed  float64 `json:"mem_used"` // percent
+	RxKBps   float64 `json:"rx_kbps"`
+	TxKBps   float64 `json:"tx_kbps"`
+	Sessions int     `json:"sessions"`
 }
 
 // Disk is a mounted filesystem with usage.
@@ -34,16 +34,16 @@ type Disk struct {
 
 // Snapshot is the full current state returned to the UI.
 type Snapshot struct {
-	UptimeSec int64    `json:"uptime_sec"`
+	UptimeSec int64      `json:"uptime_sec"`
 	Load      [3]float64 `json:"load"`
-	MemTotal  uint64   `json:"mem_total"`
-	MemFree   uint64   `json:"mem_free"`
-	MemUsedPC float64  `json:"mem_used_pc"`
-	RxKBps    float64  `json:"rx_kbps"`
-	TxKBps    float64  `json:"tx_kbps"`
-	Sessions  int      `json:"sessions"`
-	Disks     []Disk   `json:"disks"`
-	History   []Point  `json:"history"`
+	MemTotal  uint64     `json:"mem_total"`
+	MemFree   uint64     `json:"mem_free"`
+	MemUsedPC float64    `json:"mem_used_pc"`
+	RxKBps    float64    `json:"rx_kbps"`
+	TxKBps    float64    `json:"tx_kbps"`
+	Sessions  int        `json:"sessions"`
+	Disks     []Disk     `json:"disks"`
+	History   []Point    `json:"history"`
 }
 
 // Collector keeps previous counters for rate calculation.
@@ -53,28 +53,20 @@ type Collector struct {
 	lastTime time.Time
 	history  []Point
 	maxLen   int
-	sharePaths []string
 }
 
 type netCounters struct{ rx, tx uint64 }
 
 // New creates a collector; history length comes from the config.
-func New(maxLen int, sharePaths []string) *Collector {
+func New(maxLen int) *Collector {
 	if maxLen <= 0 {
 		maxLen = 120
 	}
-	return &Collector{maxLen: maxLen, sharePaths: sharePaths}
-}
-
-// SetSharePaths updates the filesystems shown in the disks table.
-func (c *Collector) SetSharePaths(paths []string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.sharePaths = paths
+	return &Collector{maxLen: maxLen}
 }
 
 // Sample reads counters and current values.
-func (c *Collector) Sample() Snapshot {
+func (c *Collector) Sample(diskPaths []string) Snapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -99,7 +91,7 @@ func (c *Collector) Sample() Snapshot {
 	c.lastTime = now
 
 	snap.Sessions = countSessions()
-	snap.Disks = c.disksLocked()
+	snap.Disks = sampleDisks(diskPaths)
 
 	point := Point{
 		TS:       now.Unix(),
@@ -124,8 +116,7 @@ func (c *Collector) History() []Point {
 	return append([]Point(nil), c.history...)
 }
 
-func (c *Collector) disksLocked() []Disk {
-	paths := append([]string(nil), c.sharePaths...)
+func sampleDisks(paths []string) []Disk {
 	out := make([]Disk, 0, len(paths))
 	for _, p := range paths {
 		if d, ok := diskUsage(p); ok {
@@ -133,6 +124,21 @@ func (c *Collector) disksLocked() []Disk {
 		}
 	}
 	return out
+}
+
+func diskUsageFromBlocks(path string, blockSize, blocks, freeBlocks, availableBlocks uint64) Disk {
+	// Reserved blocks are free, but unavailable to ordinary users.
+	freeBlocks = min(freeBlocks, blocks)
+	d := Disk{
+		Path:  path,
+		Total: blocks * blockSize,
+		Used:  (blocks - freeBlocks) * blockSize,
+		Free:  min(availableBlocks, freeBlocks) * blockSize,
+	}
+	if blocks > 0 {
+		d.UsedPC = round2(float64(blocks-freeBlocks) / float64(blocks) * 100)
+	}
+	return d
 }
 
 func readUptime() int64 {

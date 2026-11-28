@@ -10,12 +10,12 @@ func diskUsage(path string) (Disk, bool) {
 	if err := syscall.Statfs(path, &st); err != nil {
 		return Disk{}, false
 	}
-	total := st.Blocks * uint64(st.Bsize)
-	free := st.Bavail * uint64(st.Bsize)
-	used := total - free
-	d := Disk{Path: path, Total: total, Free: free, Used: used}
-	if total > 0 {
-		d.UsedPC = round2(float64(used) / float64(total) * 100)
+	blockSize := st.Frsize
+	if blockSize <= 0 {
+		blockSize = st.Bsize
 	}
-	return d, true
+	if blockSize <= 0 || st.Blocks == 0 {
+		return Disk{}, false
+	}
+	return diskUsageFromBlocks(path, uint64(blockSize), st.Blocks, st.Bfree, st.Bavail), true
 }
