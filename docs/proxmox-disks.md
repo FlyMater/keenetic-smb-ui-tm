@@ -1,9 +1,10 @@
 # Connecting Proxmox disks to the aggregated share
 
-This guide describes the exact setup this project was built for: several Proxmox
-hosts export their disks over SMB, the router mounts them and re-exports one combined
-tree. All addresses, share names and accounts below are **placeholders** — substitute
-your own.
+[Русский](proxmox-disks.ru.md) · [README](../README.md)
+
+The router mounts Proxmox SMB shares over CIFS and publishes them as folders
+in its aggregate share. Substitute your own addresses, share names and accounts
+throughout the examples.
 
 ## Example inventory
 
@@ -13,125 +14,125 @@ your own.
 | 24 TB USB disk on host **B** | `10.20.0.12` | `hdd24tb-b` | `svc-smb` | read-only |
 | 5 TB HDD on host **C** | `10.20.0.13` | `hddshare5tb-c` | `svc-smb` | read-write |
 
-Result on the router (exported by `keenetic-smb-ui`, SMB on its own IP):
+The router publishes these folders under the aggregate share.
 
 ```
 \\10.30.0.2\all
 ├── hddshare24tb-a     → //10.20.0.11/hddshare24tb-a
 ├── hdd24tb-b          → //10.20.0.12/hdd24tb-b
 ├── hddshare5tb-c      → //10.20.0.13/hddshare5tb-c
-└── local-<uuid>       → local router disks from /tmp/mnt/*
+└── local-<disk>       → USB volumes selected in SMB server → USB disks
 ```
 
-`10.30.0.2` is the dedicated SMB address of this app (the router's native SMB keeps
-its own address and is not touched).
+`10.30.0.2` is the example SMB address for this app. The router's built-in
+SMB uses its own address.
 
 ## 1. Prepare the SMB share on each Proxmox host
 
-On a Proxmox node the share lives in `/etc/samba/smb.conf`:
+Add the share to `/etc/samba/smb.conf` on the Proxmox node.
 
 ```ini
 [hddshare24tb-a]
    path = /mnt/hddshare24tb-a
    browseable = yes
    guest ok = no
-   read only = no
+   read only = yes
    valid users = svc-smb
-   write list = svc-smb
-   force user = root      # needed when the directory belongs to root
 ```
 
-Notes:
-
-- `valid users` must contain the account used by the router (`svc-smb` here).
-- Filesystems mounted by Proxmox are usually owned by `root`, so a plain Samba user
-  cannot write into them. `force user = root` (and `write list`) makes writes
-  possible. Without it, keep the share read-only on the router side.
-- Reload Samba after editing: `systemctl restart smbd`.
-- Create the SMB account if needed: `smbpasswd -a svc-smb`.
-
-Quick check from any Linux box that has `smbclient`:
+Use a local Linux account named `svc-smb` with access to the directory
+and set its Samba password. Validate the configuration before restarting
+the service.
 
 ```sh
-smbclient //10.20.0.11/hddshare24tb-a -U 'svc-smb%<password>' -m SMB3 -c 'ls'
+smbpasswd -a svc-smb
+testparm -s && systemctl restart smbd
+```
+
+For a writable share such as `hddshare5tb-c`, add `write list = svc-smb` to
+its section and grant that account filesystem write access on Proxmox.
+
+Check access and SMB 2.1 negotiation from a Linux machine with `smbclient`.
+Enter the password when prompted.
+
+```sh
+smbclient //10.20.0.11/hddshare24tb-a -U svc-smb \
+  --option='client min protocol=SMB2_10' -m SMB2_10 -c 'ls'
 ```
 
 ## 2. Add the disk in the web panel
 
-Open the panel, go to **Disks → Add disk** and fill the row:
+Open **Disks → Add disk** and fill in the row.
 
 | Field | Example value | Meaning |
 |---|---|---|
 | name | `hddshare24tb-a` | folder name inside `\\<smb-ip>\all` |
 | host | `10.20.0.11` | Proxmox host with SMB |
 | share | `hddshare24tb-a` | SMB share name (no leading slash) |
-| **subpath** | `proxmox` | optional folder inside the share — mount only it, not the whole share |
+| **Subfolder** | `proxmox` | optional folder inside the share — limits the mount to that folder |
 | user | `svc-smb` | SMB account on that host |
 | password | `••••••` | its password |
-| enabled | on | mount on apply |
+| On | selected | mount on apply |
 | RO | on/off | mount read-only |
 
 `subpath` works like Proxmox's own **Subdirectory / Подкаталог** field when you add
-SMB/CIFS storage: the app mounts `//host/share/sub/path` (kernel `prefixpath`) and
-publishes that directory as its own folder. Examples: `proxmox` (VM images, ISOs and
-dumps) or `storage/llama/models` (only the models directory, not the rest of the disk).
+SMB/CIFS storage. The app passes `//host/share/sub/path` to the kernel and
+publishes that directory as its own folder. For example, `proxmox` might hold VM images, ISOs and dumps,
+while `storage/llama/models` makes the models directory available.
 
-Repeat for every host, then press **Save list** and **Apply** (the top-right button).
-The panel rewrites `smb.conf`, remounts enabled disks and restarts the managed
-`smbd`; the dashboard shows mount status of each disk.
+Repeat for each share. Click **Save list**, then **Apply** in the toolbar.
+The app mounts missing enabled shares, unmounts disabled shares, and updates
+the Samba configuration. Check the **Status** column for the result. Missing
+mounts are retried every 30 seconds.
 
-Rows marked **RO** are mounted with the `ro` option. Use it when the remote side does
-not grant writes — the client then gets a predictable "read-only" answer instead of an
-`ACCESS_DENIED` in the middle of a copy.
+To change the host, share, subpath, password, or RO mode of a mounted row,
+clear **On**, save the list, and apply it. Once the share is unmounted, make
+the changes, enable the row again, and apply the list. Before deleting a row,
+disable it and apply the list to release the mount.
 
-## 3. What the app does under the hood
+## 3. How mounts work
 
-For every enabled disk it runs the equivalent of:
+On Linux, the app uses the `mount(2)` system call with filesystem type `cifs`
+and loads the router's `cifs.ko` module when needed. The default mount point for
+the example is `/opt/var/keenetic-smb-ui/share/hddshare24tb-a`.
 
-```sh
-insmod /lib/modules/$(uname -r)/cifs.ko      # once, if the kernel has it as a module
-mount -t cifs //10.20.0.11/hddshare24tb-a /opt/var/keenetic-smb-ui/share/hddshare24tb-a \
-  -o vers=2.1,username=svc-smb,password=…,uid=0,gid=0,file_mode=0775,dir_mode=0775, \
-     iocharset=utf8,nounix,serverino,actimeo=10,nomapposix
-```
-
-Why these options:
-
-| Option | Reason |
+| Option | Purpose |
 |---|---|
-| `vers=2.1` | Keenetic's 4.9-ndm kernel CIFS client supports SMB 2.0/2.1 only; 3.0+ fails with `EINVAL` |
-| `uid=0,gid=0,file_mode/dir_mode` | the exported tree is served by root, so ownership must be uniform |
-| `actimeo=10` | fewer attribute revalidations than `1`, fewer stale-dentry surprises |
-| `nounix,serverino` | the Proxmox Samba server does not negotiate POSIX extensions |
-| `nomapposix` | avoid SMB name mapping for normal file names |
+| `vers=2.1` | Default dialect for the router's CIFS client. The remote SMB server needs to allow SMB 2.1. |
+| `uid=0,gid=0,file_mode=0775,dir_mode=0775` | File ownership and modes presented on the router. |
+| `iocharset=utf8,nounix,serverino,actimeo=10,nomapposix` | Character encoding, CIFS options, and attribute caching. |
+| `ro` | Added for rows marked **RO**. |
 
-The export itself uses `force user = root` in the `[all]` section, otherwise Samba
-would act as the connecting user and fail to write into root-owned mounts.
+The remote mount dialect is configured independently of the Samba protocols
+that clients use to connect to the router. On a compatible kernel, override
+the dialect via `remotes[].options` in `config.json`, for example `vers=3.0`.
+Disable the row and apply the list to unmount it first. Edit the file, restart
+the panel service, then enable the row and apply the list again.
 
 ## 4. Verify
 
-On the router:
+On the router, check the mount and test the aggregate share with an account
+from **Users**. Substitute the SMB address and username shown in the panel.
 
 ```sh
-mount | grep cifs                       # one line per mounted disk, with options
-ls /opt/var/keenetic-smb-ui/share       # aggregation tree
-smbclient //<smb-ip>/all -U 'admin%<password>' -m SMB3 -c 'cd hddshare24tb-a; ls'
+mount | grep ' type cifs '
+ls /opt/var/keenetic-smb-ui/share
+smbclient '//10.30.0.2/all' -U smb-user -m SMB3 -c 'cd hddshare24tb-a; ls'
 ```
 
-From a desktop: open `\\<smb-ip>\all` and check every subfolder is browsable.
-Read-only disks should show a clear access error when you try to create a file.
+From a desktop, open `\\10.30.0.2\all` and check that you can browse the folders.
+Use a test file in a writable share to check write access.
 
 ## 5. Troubleshooting
 
-| Symptom | Likely cause | Fix |
-|---|---|---|
-| `tree connect failed: NT_STATUS_ACCESS_DENIED` on mount | wrong account or share name | check `valid users` and the share name; test with `smbclient` |
-| `mount error: EINVAL` | unsupported option or SMB 3.x dialect | keep `vers=2.1`, remove NFS-only options such as `retrans=` |
-| `mount error(2): No such file or directory` | share path or account cannot see the share | verify path with `smbclient -L` |
-| writes fail with `ACCESS_DENIED` while reading works | remote Samba runs as a non-root user that cannot write into the directory | add `force user = root` on the Proxmox host, or mark the disk **RO** |
-| mount exists but the folder is empty | mount happened before the share was reachable | press **Apply** again; check logs |
-| `umount: target is busy` | Samba holds open file handles | stop Samba in the panel, apply, start again |
+| Symptom | What to check |
+|---|---|
+| `NT_STATUS_ACCESS_DENIED` when connecting to Proxmox | Share name, Samba password, and `valid users` on the server. |
+| `EINVAL` when mounting | SMB dialect and options supported by the router kernel. |
+| `No such file or directory` | Share name and subpath. Connect to the share with `smbclient` and try `cd` into the subpath. |
+| Reads work but writes fail | The **RO** flag, router Samba permissions, and Proxmox Samba and filesystem permissions. |
+| A share is unavailable | Host and TCP port 445 reachability from the router, the **Status** column, and `/opt/var/keenetic-smb-ui/log/app.log`. |
+| `umount: target is busy` | Close open files and disconnect SMB clients before applying again. |
 
-Keep one rule in mind: a dataset should be exported by **one** SMB server. Re-exporting
-a Proxmox share that is already served directly by SMB creates two writers for the same
-files and invites cache/staleness problems.
+If clients reach the same files directly on Proxmox and through the router,
+avoid concurrent writes to those files via both paths.
