@@ -47,6 +47,9 @@ func (t *Transaction) Prepare() error {
 	if err := os.Remove(filepath.Join(t.dir, "account")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	if err := os.Remove(filepath.Join(t.dir, "directory-access")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	return writeAtomic(pending, []byte("null"))
 }
 

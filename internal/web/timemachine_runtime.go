@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/FlyMater/keenetic-smb-ui-tm/internal/config"
@@ -95,6 +96,9 @@ func (s *Server) installation(ctx context.Context, cfg *config.Config, bindings 
 	if s.tm.paused || !cfg.SMB.Enabled {
 		return nil
 	}
+	if err := s.smb.CheckConflicts(ctx, cfg, len(backups) != 0); err != nil {
+		return err
+	}
 	if len(backups) != 0 {
 		if err := samba.EnsurePortFree(cfg.SMB.ListenIP); err != nil {
 			return err
@@ -173,6 +177,14 @@ func (s *Server) switchBindings(cfg *config.Config, next diskBindings) error {
 		}
 	}
 	sort.Strings(paths)
+	for _, path := range paths {
+		if filepath.Dir(path) == filepath.Join(tmDir(cfg), "volumes") {
+			if err := prepareBackupParents(cfg); err != nil {
+				return err
+			}
+			break
+		}
+	}
 	if err := s.recordMounts(cfg, union); err != nil {
 		return err
 	}
@@ -187,6 +199,34 @@ func (s *Server) switchBindings(cfg *config.Config, next diskBindings) error {
 		}
 	}
 	return s.recordMounts(cfg, paths)
+}
+
+// Allow Samba's authenticated Unix user to traverse the managed bind path
+// under the service's restrictive umask, without listing these directories.
+func prepareBackupParents(cfg *config.Config) error {
+	root := tmDir(cfg)
+	for _, dir := range []string{root, filepath.Join(root, "volumes")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+		fd, err := syscall.Open(dir, syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
+		file := os.NewFile(uintptr(fd), dir)
+		var stat syscall.Stat_t
+		err = syscall.Fstat(fd, &stat)
+		if err == nil && stat.Uid != uint32(os.Geteuid()) {
+			err = fmt.Errorf("unexpected owner of Time Machine service directory: %s", dir)
+		}
+		if err == nil && stat.Mode&07777 != 0711 {
+			err = file.Chmod(0711)
+		}
+		if err := errors.Join(err, file.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) stopDiskBindings(cfg *config.Config) error {
@@ -282,15 +322,21 @@ func (s *Server) reconcileTimeMachine(ctx context.Context, force, syncUsers bool
 	var next diskBindings
 	var statuses map[string]string
 	if cfg.SMB.Enabled && !s.tm.paused && hasDiskSelection(&cfg) {
-		next, statuses, _ = s.openDiskBindings(ctx, &cfg, nil, nil, "")
+		next, statuses, _ = s.openDiskBindings(ctx, &cfg, nil, nil, "", nil)
 	}
 	s.tm.diskErrors = statuses
 	if !force && next.same(s.tm.bindings) && s.smb.Running() {
 		next.close(false)
 		s.updateBonjour(ctx)
-		return nil
+		return s.migrateUSBDirectories(ctx)
 	}
 	previous := s.tm.bindings
+	if cfg.SMB.Enabled && !s.tm.paused {
+		if err := s.smb.CheckConflicts(ctx, &cfg, tmEnabled(&cfg)); err != nil {
+			next.close(false)
+			return err
+		}
+	}
 	if err := s.smb.StopInstalled(&cfg); err != nil {
 		next.close(false)
 		return err
@@ -320,7 +366,7 @@ func (s *Server) reconcileTimeMachine(ctx context.Context, force, syncUsers bool
 		return errors.Join(err, s.installation(ctx, &cfg, nil, false))
 	}
 	s.updateBonjour(ctx)
-	return nil
+	return s.migrateUSBDirectories(ctx)
 }
 
 func (s *Server) recoverTimeMachine() error {
@@ -371,6 +417,9 @@ func (s *Server) recoverTimeMachine() error {
 	}
 	ownerCtx, cancel := context.WithTimeout(s.ctx, 15*time.Minute)
 	ownerErr := applyTimeMachineOwnership(ownerCtx, &cfg, nil, true)
+	if ownerErr == nil {
+		ownerErr = s.recoverBackupAccess(ownerCtx, &cfg)
+	}
 	cancel()
 	if ownerErr != nil {
 		return ownerErr
@@ -390,6 +439,7 @@ func (s *Server) recoverTimeMachine() error {
 		return err
 	}
 	_ = os.Remove(tmOwnershipPath(&cfg))
+	_ = os.Remove(backupAccessPath(&cfg))
 	return nil
 }
 

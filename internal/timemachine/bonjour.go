@@ -41,21 +41,26 @@ type Bonjour struct {
 	conn    *dbus.Conn
 	group   dbus.BusObject
 	current Announcement
+	mdns    *multicastBonjour
 }
 
 func (b *Bonjour) Close() {
 	if b.conn != nil {
 		_ = b.conn.Close()
-		b.conn, b.group, b.current = nil, nil, Announcement{}
 	}
+	if b.mdns != nil {
+		b.mdns.stop()
+	}
+	*b = Bonjour{}
 }
 
 func (b *Bonjour) Publish(ctx context.Context, a Announcement) error {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	if b.current.Interface == a.Interface && b.current.IP == a.IP &&
-		slices.Equal(b.current.Shares, a.Shares) && b.group != nil && b.established(ctx) == nil {
-		return nil
+	if b.current.Interface == a.Interface && b.current.IP == a.IP && slices.Equal(b.current.Shares, a.Shares) {
+		if b.group != nil && b.established(ctx) == nil || b.mdns != nil && b.mdns.running() {
+			return nil
+		}
 	}
 	b.Close()
 	iface, err := net.InterfaceByName(a.Interface)
@@ -64,7 +69,12 @@ func (b *Bonjour) Publish(ctx context.Context, a Announcement) error {
 	}
 	conn, err := connectAvahi(ctx)
 	if err != nil {
-		return fmt.Errorf("system D-Bus unavailable: %w", err)
+		mdns, multicastErr := startMulticastBonjour(a, iface)
+		if multicastErr != nil {
+			return errors.Join(fmt.Errorf("system D-Bus unavailable: %w", err), multicastErr)
+		}
+		b.mdns, b.current = mdns, a
+		return nil
 	}
 	b.conn = conn
 	if err := b.publish(ctx, int32(iface.Index), a); err != nil {

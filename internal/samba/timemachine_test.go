@@ -19,6 +19,54 @@ func testConfig(t *testing.T) *config.Config {
 	return cfg
 }
 
+func TestFriendlyUSBFolderShareRespectsExistingNames(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.TimeMachine.Share = "USB-Archive-2"
+	cfg.SMB.Users = []config.User{{Name: "backup", Enabled: true}}
+	rules := []acl.Rule{{User: "backup", Access: string(acl.ReadWrite)}}
+	cfg.Folders = []config.Folder{
+		{Path: "local-USB-Archive", Enabled: true, Rules: rules},
+		{Path: "elsewhere", Name: "usb-archive", Enabled: true, Rules: rules},
+		{Path: "local-old123", Enabled: true, Rules: rules},
+		{Path: "local-USB-Photos", Name: "My Photos", Enabled: true, Rules: rules},
+	}
+	active := map[string]bool{"local-USB-Archive": true, "local-old123": true, "local-USB-Photos": true}
+	names := FolderShares(cfg, active)
+	for path, want := range map[string]string{
+		"local-USB-Archive": "USB-Archive-3",
+		"elsewhere":         "usb-archive",
+		"local-old123":      "folder-local-old123",
+		"local-USB-Photos":  "My Photos",
+	} {
+		if names[path] != want {
+			t.Errorf("share for %s = %q, want %q", path, names[path], want)
+		}
+	}
+	delete(active, "local-USB-Archive")
+	if _, published := FolderShares(cfg, active)["local-USB-Archive"]; published {
+		t.Fatal("disconnected USB alias remained published")
+	}
+}
+
+func TestUSBFolderShareUsesFriendlyAggregateDirectory(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.SMB.Users = []config.User{{Name: "backup", Enabled: true}}
+	cfg.LocalDisks = []config.LocalDisk{{UUID: "123", Directory: "USB-Archive", Publish: true}}
+	rules := []acl.Rule{{User: "backup", Access: string(acl.ReadWrite)}}
+	cfg.Folders = []config.Folder{
+		{Path: "USB-Archive", Enabled: true, Rules: rules},
+		{Path: "USB-Ordinary", Enabled: true, Rules: rules},
+	}
+	active := map[string]bool{"USB-Archive": true}
+	if got := FolderShares(cfg, active)["USB-Archive"]; got != "USB-Archive" {
+		t.Fatalf("unexpected share: %q", got)
+	}
+	names := FolderShares(cfg, nil)
+	if names["USB-Archive"] != "" || names["USB-Ordinary"] == "" {
+		t.Fatalf("unexpected disconnected shares: %v", names)
+	}
+}
+
 func TestRenderTimeMachineIsolation(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.SMB.MinProtocol = "NT1"

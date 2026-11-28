@@ -31,6 +31,11 @@ func Detach(string) error                                   { return nil }
 func (*Target) Probe(context.Context, Identity, bool) error { return errPlatform }
 func ProbeFile(bool) error                                  { return errPlatform }
 
+func (*Target) PlanDirectoryAccess(Identity, bool) (DirectoryAccess, error) {
+	return DirectoryAccess{}, errPlatform
+}
+func (*Target) ApplyDirectoryAccess(DirectoryAccess, bool) error { return errPlatform }
+
 func (*Target) CheckOwnershipSupport(Identity) error                            { return errPlatform }
 func (*Target) SaveOwnership(context.Context, string, io.Writer) error          { return errPlatform }
 func (*Target) ApplyOwnership(context.Context, io.Reader, Identity, bool) error { return errPlatform }

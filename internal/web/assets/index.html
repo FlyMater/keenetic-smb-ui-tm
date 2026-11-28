@@ -73,24 +73,41 @@
       <div class="cols">
         <article class="card wide">
           <h3>Параметры сервера</h3>
-          <div class="grid2">
-            <label>Слушать IP<input id="smb-ip"></label>
-            <label>Интерфейс<input id="smb-dev"></label>
-            <label>Рабочая группа<input id="smb-wg"></label>
-            <label>Имя сервера<input id="smb-name"></label>
-            <label>Имя шары<input id="smb-share"></label>
-            <label>Путь шары<input id="smb-path"></label>
-            <label>Порты SMB<input id="smb-ports" placeholder="445"></label>
-            <label>Минимальный протокол<select id="smb-min"><option>SMB2</option><option>SMB2_10</option><option>SMB3</option><option>SMB3_02</option><option>SMB3_11</option></select></label>
-            <label>Максимальный протокол<select id="smb-max"><option>SMB2_10</option><option>SMB3</option><option>SMB3_02</option><option>SMB3_11</option></select></label>
-            <label class="check"><input type="checkbox" id="smb-enabled"> Сервер включён</label>
-            <label class="check"><input type="checkbox" id="smb-guest"> Гостевой доступ</label>
-            <label class="check"><input type="checkbox" id="smb-sharero"> Шара только для чтения</label>
-            <label class="check" title="Записывать от root — иначе обычные пользователи не смогут писать в root-овые каталоги агрегированной шары"><input type="checkbox" id="smb-forceuser"> Запись от root (force user)</label>
-          </div>
-          <label class="mtop">Дополнительные параметры smb.conf (по одному на строку)
-            <textarea id="smb-extra" rows="4" placeholder="kernel oplocks = yes&#10;veto files = /Thumbs.db/"></textarea>
-          </label>
+          <form id="smb-settings-form" autocomplete="off" novalidate>
+            <div class="grid2">
+              <label>Имя сервера<input id="smb-name" required></label>
+              <label>Имя общей шары<input id="smb-share" required maxlength="63"></label>
+            </div>
+            <div class="row smb-settings-options">
+              <label class="check"><input type="checkbox" id="smb-enabled" aria-describedby="smb-enabled-lock"> Сервер включён</label>
+              <span class="hint hidden" id="smb-enabled-lock"></span>
+            </div>
+            <details id="smb-advanced">
+              <summary>Расширенные настройки</summary>
+              <p class="hint hidden" id="smb-network-lock"></p>
+              <div class="grid2">
+                <label>Слушать IP<input id="smb-ip" aria-describedby="smb-network-lock" required></label>
+                <label>Интерфейс<input id="smb-dev" aria-describedby="smb-network-lock" required></label>
+                <label>Порты SMB<input id="smb-ports" aria-describedby="smb-network-lock" required></label>
+                <label>Путь шары<input id="smb-path" readonly></label>
+                <label>Рабочая группа<input id="smb-wg" required></label>
+                <label>Минимальный протокол<select id="smb-min"></select></label>
+                <label>Максимальный протокол<select id="smb-max"></select></label>
+              </div>
+              <div class="row smb-settings-options">
+                <label class="check"><input type="checkbox" id="smb-guest"> Гостевой доступ</label>
+                <label class="check"><input type="checkbox" id="smb-sharero" aria-describedby="smb-acl-lock"> Общая шара только для чтения</label>
+                <label class="check" title="Записывать от root — иначе обычные пользователи не смогут писать в root-овые каталоги агрегированной шары"><input type="checkbox" id="smb-forceuser"> Запись от root (force user)</label>
+              </div>
+              <p class="hint hidden" id="smb-acl-lock"><span id="smb-acl-reason"></span> <a href="#acl">Доступ к папкам</a></p>
+              <label class="mtop">Дополнительные параметры smb.conf (по одному на строку)
+                <textarea id="smb-extra" rows="4" placeholder="kernel oplocks = yes&#10;veto files = /Thumbs.db/"></textarea>
+              </label>
+            </details>
+            <div class="row">
+              <button class="btn primary" id="smb-save" type="submit" disabled>Сохранить и применить</button>
+            </div>
+          </form>
           <div class="row">
             <button class="btn" id="smb-start">Запустить</button>
             <button class="btn" id="smb-stop">Остановить</button>
@@ -98,37 +115,67 @@
             <button class="btn ghost" id="smb-preview">Показать smb.conf</button>
           </div>
           <p class="hint" id="smb-msg" aria-live="polite"></p>
+          <div class="smb-conflicts">
+            <p class="hint" id="smb-conflict-status" role="status"></p>
+            <div class="row">
+              <button class="btn ghost" id="smb-check-conflicts" type="button">Проверить порты SMB</button>
+              <button class="btn hidden" id="smb-resolve-conflict" type="button">Отключить отдельную Samba Entware</button>
+            </div>
+          </div>
           <pre id="smb-conf" class="code hidden"></pre>
         </article>
       </div>
       <article class="card wide" id="smb-disks">
         <h3>USB-диски</h3>
-        <div class="tablewrap">
-          <table class="tbl">
-            <thead><tr><th>Точка монтирования</th><th>Свободно</th><th>Публиковать по SMB</th><th>Time Machine</th><th>Состояние</th></tr></thead>
-            <tbody id="local-disk-rows"></tbody>
-          </table>
+        <div id="disk-controls">
+          <div class="tablewrap">
+            <table class="tbl usb-table">
+              <colgroup><col class="usb-volume-col"><col class="usb-space-col"><col class="usb-filesystem-col"><col class="usb-smb-col"><col class="usb-backup-col"><col></colgroup>
+              <thead><tr><th scope="col">Диск и раздел</th><th scope="col">Свободно / всего</th><th scope="col">Файловая система</th><th scope="col">SMB</th><th scope="col">Time Machine</th><th scope="col">Состояние</th></tr></thead>
+              <tbody id="local-disk-rows"></tbody>
+            </table>
+          </div>
+          <div class="row">
+            <button class="btn primary" type="button" id="disk-apply">Применить выбор дисков</button>
+            <button class="btn ghost" type="button" id="disk-refresh">Обновить список дисков</button>
+            <button class="btn hidden" type="button" id="tm-import">Перенести существующий ресурс</button>
+          </div>
         </div>
-        <div class="row">
-          <button class="btn primary" type="button" id="disk-apply">Применить выбор дисков</button>
-          <button class="btn ghost" type="button" id="disk-refresh">Обновить список дисков</button>
-          <button class="btn hidden" type="button" id="tm-import">Перенести существующий ресурс</button>
+        <div id="disk-format-status" class="hidden disk-format-status">
+          <p id="disk-format-message" role="status"></p>
+          <progress id="disk-format-progress" class="hidden" aria-label="Ход форматирования"></progress>
+          <span id="disk-format-elapsed" class="hint"></span>
+          <button id="disk-format-resume" class="btn hidden" type="button">Продолжить настройку</button>
         </div>
         <p class="hint" id="disk-message" aria-live="polite"></p>
-        <form id="tm-form" class="hidden mtop" autocomplete="off">
-          <h3 id="tm-title">Time Machine</h3>
-          <p class="hint" id="tm-legacy-target"></p>
-          <div class="grid2">
-            <label>Каталог на томе<input id="tm-folder" placeholder="Корень тома"></label>
+        <form id="tm-form" class="hidden" autocomplete="off" aria-labelledby="tm-title">
+          <header>
+            <h3 id="tm-title">Time Machine</h3>
+            <p class="hint" id="tm-legacy-target"></p>
+          </header>
+          <div class="hidden" id="tm-setup">
+            <div class="grid2">
+              <label>Подготовка диска<select id="tm-storage-mode"></select></label>
+              <label id="tm-filesystem-field">Файловая система<select id="tm-filesystem"></select></label>
+            </div>
+            <p class="hint" id="tm-format-hint"></p>
+          </div>
+          <div class="grid2 tm-fields">
+            <div class="tm-folder-field">
+              <label for="tm-folder">Каталог на томе</label>
+              <div class="tm-folder-entry">
+                <input id="tm-folder" placeholder="Корень тома">
+                <button class="btn ghost" type="button" id="tm-browse">Выбрать каталог</button>
+              </div>
+            </div>
             <label>Имя ресурса<input id="tm-share" maxlength="63" required></label>
             <label>Пользователь Time Machine<select id="tm-user" required></select></label>
             <label>Лимит копий, ГиБ<input id="tm-limit" type="number" min="0" max="9007199254740991" step="1" value="0"></label>
           </div>
-          <div class="row">
+          <div class="row tm-options">
             <label class="check"><input type="checkbox" id="tm-bonjour" checked> Объявлять через Bonjour</label>
             <label class="check"><input type="checkbox" id="tm-write" checked> Разрешить запись</label>
             <label class="check"><input type="checkbox" id="tm-create"> Создать каталог при применении</label>
-            <button class="btn" type="button" id="tm-browse">Выбрать каталог</button>
           </div>
           <div class="row hidden" id="tm-directory-picker">
             <span id="tm-current-directory" class="hint"></span>
@@ -146,10 +193,11 @@
             <button class="btn ghost" type="button" id="tm-cancel-import">Отменить перенос</button>
           </div>
           <p id="tm-no-users" class="hint hidden"><a href="#users">Добавьте подходящего пользователя SMB</a></p>
-          <p class="hint">Используется пароль выбранного пользователя SMB. Ноль снимает лимит. Samba оценивает объём sparsebundle, поэтому лимит не является квотой файловой системы.</p>
+          <p class="hint tm-help">Для подключения используется пароль SMB. Лимит 0 означает «без ограничения». При сохранении панель выдаёт право записи на выбранный каталог, если это требуется.</p>
           <div class="row">
             <button class="btn" type="button" id="tm-check">Проверить подключение</button>
             <button class="btn" type="button" id="tm-diagnostics">Диагностика</button>
+            <button class="btn ghost hidden" type="button" id="tm-setup-cancel">Отмена</button>
           </div>
           <p class="hint" id="tm-message" aria-live="polite"></p>
           <pre class="code hidden" id="tm-details" aria-live="polite"></pre>

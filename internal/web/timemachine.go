@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -170,6 +173,20 @@ func tmError(w http.ResponseWriter, err error, status int) {
 	writeJSON(w, map[string]string{"error": err.Error()})
 }
 
+func (s *Server) smbResourceURL(resource string) string {
+	host := s.cfg.SMB.ListenIP
+	ports := strings.Fields(s.cfg.SMB.Ports)
+	if !slices.Contains(ports, "445") {
+		for _, port := range ports {
+			if n, err := strconv.ParseUint(port, 10, 16); err == nil && n != 0 {
+				host = net.JoinHostPort(host, strconv.FormatUint(n, 10))
+				break
+			}
+		}
+	}
+	return (&url.URL{Scheme: "smb", Host: host, Path: "/" + resource}).String()
+}
+
 func (s *Server) tmDiagnostics(uuid string) map[string]any {
 	out := map[string]any{"smb": s.smb.Status(), "disk": "disabled", "bonjour": "disabled"}
 	if s.tm.applyError != "" {
@@ -191,7 +208,7 @@ func (s *Server) tmDiagnostics(uuid string) map[string]any {
 		return out
 	}
 	out["limit_gib"] = p.LimitGiB
-	out["smb_url"] = (&url.URL{Scheme: "smb", Host: s.cfg.SMB.ListenIP, Path: "/" + p.Share}).String()
+	out["smb_url"] = s.smbResourceURL(p.Share)
 	out["disk"] = "waiting"
 	out["permissions"] = "pending"
 	out["xattr"] = "pending"
@@ -330,31 +347,38 @@ func (s *Server) checkTimeMachine(ctx context.Context, request timeMachineReques
 	if !request.ReadOnly && volume.Free == 0 {
 		return "", errors.New("USB volume has no free space")
 	}
-	target, err := timemachine.OpenTarget(volume, request.Folder, nil)
-	if errors.Is(err, os.ErrNotExist) && request.CreateFolder && request.Folder != "" {
-		parent := filepath.Dir(request.Folder)
-		if parent == "." {
-			parent = ""
-		}
-		target, err = timemachine.OpenTarget(volume, parent, nil)
-	}
-	if err != nil {
-		return "", err
-	}
-	defer target.Close()
 	backups, local := s.diskShares(&next, s.tm.bindings)
 	backups[strings.ToLower(request.UUID)] = backupPath(&next, request.UUID)
 	if err := samba.ValidateCandidate(ctx, &next, backups, local); err != nil {
 		return "", err
 	}
-	if err := target.Probe(ctx, identity, request.ReadOnly); err != nil {
+	var create *timemachine.Identity
+	if request.CreateFolder && request.Folder != "" && request.Migration == nil {
+		create = &identity
+	}
+	target, err := timemachine.OpenTarget(volume, request.Folder, create)
+	if err != nil {
+		return "", err
+	}
+	defer target.Close()
+	probeErr := target.Probe(ctx, identity, request.ReadOnly)
+	if err := target.RemoveCreatedFolder(); err != nil {
+		return "", errors.Join(probeErr, err)
+	}
+	if probeErr != nil {
 		if request.Migration != nil && request.Migration.ChangeOwner {
 			return "ownership_pending", nil
 		}
 		if request.Migration != nil && !request.ReadOnly {
 			return "", errOwnershipRequired
 		}
-		return "", err
+		if errors.Is(probeErr, timemachine.ErrDirectoryWrite) && !request.ReadOnly && request.TimeMachine.SMBUser {
+			if _, err := prepareBackupAccess(target, &request.TimeMachine, findDisk(&old, request.UUID).TimeMachine, identity); err != nil {
+				return "", err
+			}
+			return "permissions_pending", nil
+		}
+		return "", probeErr
 	}
 	if request.Migration != nil && request.Migration.ChangeOwner {
 		return "ownership_pending", nil

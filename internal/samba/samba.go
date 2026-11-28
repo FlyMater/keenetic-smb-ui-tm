@@ -196,15 +196,31 @@ func rootFolder(folders []acl.Folder) (acl.Folder, bool) {
 	return acl.Folder{}, false
 }
 
-// renderFolders emits one Samba share per folder that has an ACL, using
-// "read only = yes" plus an explicit "write list" to express per-user rights.
-func renderFolders(b *strings.Builder, cfg *config.Config, users []string, local map[string]bool) {
-	if len(cfg.Folders) == 0 {
-		return
+func AggregateReadOnlyUsesACL(cfg *config.Config) bool {
+	_, rootACL := rootFolder(cfg.Folders)
+	return rootACL && len(enabledUsers(cfg)) != 0 && !cfg.SMB.GuestOK
+}
+
+type folderPublication struct {
+	path, name       string
+	readers, writers []string
+	automaticUSB     bool
+}
+
+// FolderShares reports the same names Samba uses for active folder shares.
+func FolderShares(cfg *config.Config, local map[string]bool) map[string]string {
+	shares := make(map[string]string)
+	for _, folder := range folderPublications(cfg, enabledUsers(cfg), local) {
+		shares[folder.path] = folder.name
 	}
+	return shares
+}
+
+func folderPublications(cfg *config.Config, users []string, local map[string]bool) []folderPublication {
 	root := strings.TrimRight(orDefault(cfg.SMB.SharePath, "/opt/var/keenetic-smb-ui/share"), "/")
 	mainShare := orDefault(cfg.SMB.ShareName, "all")
 	seen := map[string]bool{strings.ToLower(mainShare): true}
+	var shares []folderPublication
 	for _, f := range cfg.Folders {
 		if !f.Enabled {
 			continue
@@ -215,35 +231,63 @@ func renderFolders(b *strings.Builder, cfg *config.Config, users []string, local
 		if rel == "" || !safeFolderPath(root, rel) {
 			continue
 		}
-		if name := LocalDirectory(rel); name != "" && !local[name] {
+		disk := LocalDirectory(cfg, rel)
+		if disk != "" && !local[disk] {
 			continue
 		}
 		readers := acl.Readers(cfg.Folders, f.Path, users)
 		if len(readers) == 0 {
 			continue
 		}
-		writers := acl.Writers(cfg.Folders, f.Path, users)
 		name := acl.ShareName(f)
+		usbName := strings.TrimPrefix(rel, "local-")
+		automaticUSB := strings.TrimSpace(f.Name) == "" && rel == disk && strings.HasPrefix(usbName, "USB-")
+		if automaticUSB {
+			name = usbName
+		}
 		if !safeShare.MatchString(name) {
 			continue
 		}
-		base := name
-		for suffix := 2; seen[strings.ToLower(name)]; suffix++ {
-			name = fmt.Sprintf("%s-%d", base, suffix)
+		shares = append(shares, folderPublication{rel, name, readers, acl.Writers(cfg.Folders, f.Path, users), automaticUSB})
+	}
+	allocate := func(folder *folderPublication) {
+		base := folder.name
+		for suffix := 2; seen[strings.ToLower(folder.name)]; suffix++ {
+			folder.name = fmt.Sprintf("%s-%d", base, suffix)
 		}
-		seen[strings.ToLower(name)] = true
-		dir := root
-		if p := acl.CleanPath(f.Path); p != "" {
-			dir += "/" + p
+		seen[strings.ToLower(folder.name)] = true
+	}
+	for i := range shares {
+		if !shares[i].automaticUSB {
+			allocate(&shares[i])
 		}
-		fmt.Fprintf(b, "\n[%s]\n", name)
-		fmt.Fprintf(b, "   path = %s\n", dir)
-		fmt.Fprintf(b, "   comment = folder ACL (%s)\n", acl.CleanPath(f.Path))
+	}
+	for _, disk := range cfg.Disks() {
+		if p := disk.TimeMachine; p != nil {
+			seen[strings.ToLower(p.Share)] = true
+		}
+	}
+	for i := range shares {
+		if shares[i].automaticUSB {
+			allocate(&shares[i])
+		}
+	}
+	return shares
+}
+
+// renderFolders emits one Samba share per folder that has an ACL, using
+// "read only = yes" plus an explicit "write list" to express per-user rights.
+func renderFolders(b *strings.Builder, cfg *config.Config, users []string, local map[string]bool) {
+	root := strings.TrimRight(orDefault(cfg.SMB.SharePath, "/opt/var/keenetic-smb-ui/share"), "/")
+	for _, folder := range folderPublications(cfg, users, local) {
+		fmt.Fprintf(b, "\n[%s]\n", folder.name)
+		fmt.Fprintf(b, "   path = %s/%s\n", root, folder.path)
+		fmt.Fprintf(b, "   comment = folder ACL (%s)\n", folder.path)
 		fmt.Fprintf(b, "   browseable = yes\n")
 		fmt.Fprintf(b, "   read only = yes\n")
-		fmt.Fprintf(b, "   valid users = %s\n", strings.Join(readers, " "))
-		if len(writers) > 0 {
-			fmt.Fprintf(b, "   write list = %s\n", strings.Join(writers, " "))
+		fmt.Fprintf(b, "   valid users = %s\n", strings.Join(folder.readers, " "))
+		if len(folder.writers) > 0 {
+			fmt.Fprintf(b, "   write list = %s\n", strings.Join(folder.writers, " "))
 		}
 		if cfg.SMB.ForceUser {
 			fmt.Fprintf(b, "   force user = root\n")
@@ -256,10 +300,15 @@ func renderFolders(b *strings.Builder, cfg *config.Config, users []string, local
 }
 
 // LocalDirectory returns the reserved USB directory at the root of the aggregate.
-func LocalDirectory(path string) string {
+func LocalDirectory(cfg *config.Config, path string) string {
 	name, _, _ := strings.Cut(acl.CleanPath(path), "/")
 	if strings.HasPrefix(strings.ToLower(name), "local-") {
 		return name
+	}
+	for _, disk := range cfg.LocalDisks {
+		if disk.Directory != "" && strings.EqualFold(name, disk.Directory) {
+			return disk.Directory
+		}
 	}
 	return ""
 }
@@ -486,7 +535,11 @@ func (m *Manager) Status() string {
 
 // EnsureBindIP adds the configured IP to the bind interface when missing.
 func (m *Manager) EnsureBindIP() (bool, error) {
-	ip, dev := m.cfg.SMB.ListenIP, m.cfg.SMB.BindDevice
+	return EnsureBindIP(m.cfg.SMB)
+}
+
+func EnsureBindIP(settings config.SMB) (bool, error) {
+	ip, dev := settings.ListenIP, settings.BindDevice
 	if ip == "" || dev == "" {
 		return false, nil
 	}

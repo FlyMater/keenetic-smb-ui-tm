@@ -40,7 +40,7 @@ do
   install -m 0755 "$ROOT/packaging/init.d/S99keenetic-smb-ui" "$stage/data/opt/etc/init.d/S99keenetic-smb-ui"
   install -m 0600 "$ROOT/packaging/config.default.json" "$stage/data/opt/etc/keenetic-smb-ui/config.default.json"
   install -m 0644 "$ROOT/LICENSE" "$ROOT/NOTICE" "$doc/"
-  install -m 0644 "$ROOT/packaging/licenses/godbus-dbus.txt" "$doc/licenses/"
+  install -m 0644 "$ROOT"/packaging/licenses/*.txt "$doc/licenses/"
   size=$(wc -c < "$bin" | tr -d '[:space:]')
   sed -e "s/__VERSION__/$VERSION/g" -e "s/__ARCH__/$triple/g" -e "s/__SIZE__/$size/g" \
     "$ROOT/packaging/control" > "$stage/control/control"
