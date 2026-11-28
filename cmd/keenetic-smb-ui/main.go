@@ -5,6 +5,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -24,6 +25,9 @@ func main() {
 	if len(os.Args) == 3 && os.Args[1] == "--timemachine-probe" {
 		if err := timemachine.ProbeFile(os.Args[2] == "write"); err != nil {
 			fmt.Fprintln(os.Stderr, err)
+			if errors.Is(err, timemachine.ErrDirectoryWrite) {
+				os.Exit(timemachine.DirectoryWriteExitCode)
+			}
 			os.Exit(1)
 		}
 		return

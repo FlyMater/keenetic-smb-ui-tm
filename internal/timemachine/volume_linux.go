@@ -21,7 +21,21 @@ func currentMounts() ([]mount, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return readMounts(f)
+	mounts, err := readMounts(f)
+	for i := range mounts {
+		m := &mounts[i]
+		if !isFormattedMount(m.path) || !strings.HasPrefix(m.source, "/proc/self/fd/") {
+			continue
+		}
+		sysfs, err := filepath.EvalSymlinks(filepath.Join("/sys/dev/block", m.device))
+		if err == nil {
+			source := filepath.Join("/dev", filepath.Base(sysfs))
+			if deviceMajorMinor(source) == m.device {
+				m.source = source
+			}
+		}
+	}
+	return mounts, err
 }
 
 func physicalDevice(device string) blockDevice {
@@ -70,30 +84,38 @@ func mountDevice(m mount) blockDevice {
 	return disk
 }
 
-func volumes(ctx context.Context, mounts []mount, entwarePath string, serviceMounts ...string) ([]Volume, error) {
+func entwareDevice(mounts []mount, entwarePath string) (blockDevice, error) {
 	opt, err := filepath.EvalSymlinks(entwarePath)
 	if err != nil {
-		return nil, fmt.Errorf("locate Entware storage: %w", err)
+		return blockDevice{}, fmt.Errorf("locate Entware storage: %w", err)
 	}
 	entwareMount := coveringMount(mounts, opt)
 	entware := mountDevice(entwareMount)
 	if entware.name == "" && (entwareMount.device == "" || Contains("/tmp/mnt", opt) ||
 		strings.HasPrefix(entwareMount.source, "/dev/")) {
-		return nil, errors.New("cannot identify Entware storage")
+		return blockDevice{}, errors.New("cannot identify Entware storage")
 	}
 	if strings.HasPrefix(filepath.Base(entware.name), "loop") {
 		backing, err := os.ReadFile(filepath.Join(entware.name, "loop", "backing_file"))
 		if err != nil {
-			return nil, errors.New("cannot identify backing storage for Entware")
+			return blockDevice{}, errors.New("cannot identify backing storage for Entware")
 		}
 		host := coveringMount(mounts, strings.TrimSpace(string(backing)))
 		entware = mountDevice(host)
 		if entware.name == "" {
-			return nil, errors.New("cannot identify backing storage for Entware")
+			return blockDevice{}, errors.New("cannot identify backing storage for Entware")
 		}
 	}
 	if entware.composite {
-		return nil, errors.New("cannot isolate all physical disks backing Entware storage")
+		return blockDevice{}, errors.New("cannot isolate all physical disks backing Entware storage")
+	}
+	return entware, nil
+}
+
+func volumes(ctx context.Context, mounts []mount, entwarePath string, serviceMounts ...string) ([]Volume, error) {
+	entware, err := entwareDevice(mounts, entwarePath)
+	if err != nil {
+		return nil, err
 	}
 	// mountinfo reports resolved paths, including when /opt is a symlink.
 	excluded := make(map[string]bool, len(serviceMounts))
@@ -103,16 +125,39 @@ func volumes(ctx context.Context, mounts []mount, entwarePath string, serviceMou
 		}
 	}
 	sources := make([]mount, 0, len(mounts))
+	native := make(map[string]bool)
 	for _, m := range mounts {
-		if !excluded[m.path] {
-			sources = append(sources, m)
+		if filepath.Dir(m.path) == "/tmp/mnt" && m.root == "/" {
+			if device := mountBlock(m); device != "" {
+				native[device] = true
+			}
 		}
+	}
+	for _, m := range mounts {
+		if excluded[m.path] || isFormattedMount(m.path) && native[mountBlock(m)] {
+			continue
+		}
+		sources = append(sources, m)
 	}
 	return inventory(sources, entware, "", mountDevice, func(m mount) Volume {
 		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		out, _ := exec.CommandContext(probe, "blkid", "-c", "/dev/null", "-s", "UUID", "-o", "value", m.source).Output()
-		v := Volume{UUID: strings.TrimSpace(string(out))}
+		out, _ := exec.CommandContext(probe, "blkid", "-c", "/dev/null", "-s", "UUID", "-s", "LABEL", "-o", "export", m.source).Output()
+		var v Volume
+		if device := mountBlock(m); device != "" {
+			if path, err := filepath.EvalSymlinks(filepath.Join("/sys/dev/block", device)); err == nil {
+				v.Device = filepath.Base(path)
+			}
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			key, value, _ := strings.Cut(line, "=")
+			switch key {
+			case "UUID":
+				v.UUID = value
+			case "LABEL":
+				v.Label = decodeBlockLabel(value)
+			}
+		}
 		var st syscall.Statfs_t
 		if err := syscall.Statfs(m.path, &st); err == nil {
 			v.Total, v.Free = uint64(st.Blocks)*uint64(st.Bsize), uint64(st.Bavail)*uint64(st.Bsize)
@@ -335,13 +380,14 @@ func OpenTarget(volume Volume, folder string, create *Identity) (*Target, error)
 				_ = syscall.Close(child)
 				return nil, errors.New("new directory ownership changed during creation")
 			}
-			if err := syscall.Fchown(child, int(create.UID), int(create.GID)); err != nil {
-				_ = syscall.Close(child)
-				return nil, err
-			}
 			createdParent = os.NewFile(uintptr(parent), "new backup folder parent")
 			createdName = part
 			fd = child
+			if err := syscall.Fchown(child, int(create.UID), int(create.GID)); err != nil {
+				created := &Target{file: os.NewFile(uintptr(fd), "new backup folder"), createdParent: createdParent, createdName: createdName}
+				fd, createdParent = -1, nil
+				return nil, errors.Join(err, created.RemoveCreatedFolder(), created.Close())
+			}
 		} else if err != nil {
 			return nil, err
 		}
@@ -463,6 +509,10 @@ func (t *Target) Probe(ctx context.Context, identity Identity, readOnly bool) er
 		Uid: identity.UID, Gid: identity.GID, Groups: identity.Groups,
 	}}
 	if out, err := cmd.CombinedOutput(); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == DirectoryWriteExitCode {
+			return ErrDirectoryWrite
+		}
 		return fmt.Errorf("USB permissions or xattr probe failed: %s (%w)", strings.TrimSpace(string(out)), err)
 	}
 	return nil
@@ -475,10 +525,16 @@ func ProbeFile(write bool) error {
 		return errors.New("probe requires a non-root account")
 	}
 	if err := syscall.Fchdir(3); err != nil {
+		if write && errors.Is(err, os.ErrPermission) {
+			return ErrDirectoryWrite
+		}
 		return err
 	}
 	dir, err := os.Open(".")
 	if err != nil {
+		if write && errors.Is(err, os.ErrPermission) {
+			return ErrDirectoryWrite
+		}
 		return err
 	}
 	defer dir.Close()
@@ -491,6 +547,9 @@ func ProbeFile(write bool) error {
 	}
 	f, err := os.CreateTemp(".", ".time-machine-check-*")
 	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			return ErrDirectoryWrite
+		}
 		return err
 	}
 	defer f.Close()

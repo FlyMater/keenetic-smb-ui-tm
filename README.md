@@ -44,13 +44,13 @@ with the aggregate share at `\\192.168.160.2\all`.
 Connect over SSH as root on a router with Entware installed. Check the architecture
 with `opkg print-architecture` and select its `.ipk` from
 [GitHub Releases](https://github.com/FlyMater/keenetic-smb-ui-tm/releases).
-The example uses the ARM64 package for 1.9.0. Substitute the version and
+The example uses the ARM64 package for 1.9.1. Substitute the version and
 architecture suffix from your chosen filename.
 
 ```sh
 opkg update
 opkg install samba4-server samba4-client blkid curl
-VERSION=1.9.0
+VERSION=1.9.1
 ARCH=aarch64-3.10
 PACKAGE="keenetic-smb-ui_${VERSION}_${ARCH}.ipk"
 curl -fL -o "$PACKAGE" "https://github.com/FlyMater/keenetic-smb-ui-tm/releases/download/v${VERSION}/${PACKAGE}" &&
@@ -64,9 +64,8 @@ the URL provides `Packages.gz` and the packages listed in the index. Local
 
 1. Open `http://<router-ip>:8099` and sign in with `admin` / `1235467890`.
 2. Set separate panel and SMB passwords in **Settings** and **Users**.
-3. Check the address and interface in **SMB server**. If the defaults do not
-   fit your LAN, edit `smb.listen_ip` and `smb.bind_device` in the configuration
-   file and restart the panel service.
+3. Open **SMB server → Advanced settings**, set a spare IPv4 address on your
+   LAN and select the corresponding interface. Click **Save and apply**.
 4. Connect to `\\<smb-ip>\all` with your SMB account.
 
 <details>
@@ -74,8 +73,8 @@ the URL provides `Packages.gz` and the packages listed in the index. Local
 
 ```sh
 make test
-make ipk VERSION=1.9.0
-make ipk ARCH=arm64 VERSION=1.9.0
+make ipk VERSION=1.9.1
+make ipk ARCH=arm64 VERSION=1.9.1
 ```
 
 Go 1.23+ is required. The Makefile builds static Linux binaries with
@@ -189,8 +188,9 @@ a writable USB volume. Each volume can have its own Time Machine share.
 4. Click **Check connection**, then **Apply disk selection**. Select the share
    in macOS Time Machine. If Bonjour discovery is unavailable, use
    Finder → **Go → Connect to Server** and enter the SMB address shown in
-   **Diagnostics**. Use the selected SMB account's password. Bonjour
-   announcements require access to Avahi over the system D-Bus.
+   **Diagnostics**. Use the selected SMB account's password. The panel uses
+   Avahi for announcements and falls back to direct mDNS if the system D-Bus
+   is unavailable.
 
 **Migrate existing share** appears for a recognized manual Time Machine
 configuration. Review the address, account and directory. If ownership needs
@@ -201,6 +201,27 @@ are withdrawn until it returns. Turning off **Publish over SMB** for a published
 volume also disables its Time Machine share. Upgrades preserve the previous
 Time Machine profile. Access to backup files through `all` follows the
 aggregate share's permissions.
+
+### USB disk for Time Machine
+
+In **SMB server → USB disks**, partitions appear under their physical disk. Select the
+**Time Machine** checkbox beside a partition to use it as-is or format that
+partition. Select the physical disk to use its sole available volume or create
+one GPT partition across the disk. A disk with multiple partitions, including
+EFI and unmounted partitions, requires formatting when selected as a whole.
+Click **Apply disk selection**. The formatting confirmation lists the volumes
+to erase and their SMB publications.
+
+Formatting requires `blkid`, `sfdisk`, `wipefs` and `blockdev` from Entware,
+the Keenetic `ndmc` command, and the formatter for the selected filesystem.
+Install `e2fsprogs` for ext4, `mkhfs` for HFS+, or `ntfs-3g-utils` for NTFS.
+The router needs support for the selected filesystem.
+
+For USB recovery on a Mac, open the `.sparsebundle` in Finder on an HFS+ or
+readable NTFS volume, then select its backup history in Migration Assistant.
+Windows can copy the bundle files from an NTFS volume. If Keenetic does not mount
+the new volume automatically, reconnect the disk, refresh the list, and
+select **Use without formatting**.
 
 ## Updates
 
@@ -222,7 +243,7 @@ from that directory over SSH as root.
 
 ```sh
 # Use the filename of the downloaded package.
-NEW_PACKAGE=keenetic-smb-ui_1.9.0_aarch64-3.10.ipk
+NEW_PACKAGE=keenetic-smb-ui_1.9.1_aarch64-3.10.ipk
 umask 077
 /opt/etc/init.d/S99keenetic-smb-ui stop &&
   tar -czf keenetic-smb-ui-before-update.tar.gz -C /opt \
@@ -236,7 +257,7 @@ To roll back, restore the archive and install the previous package.
 
 ```sh
 # Use the filename of the previous working package.
-OLD_PACKAGE=keenetic-smb-ui_1.8.4_aarch64-3.10.ipk
+OLD_PACKAGE=keenetic-smb-ui_1.9.0_aarch64-3.10.ipk
 /opt/etc/init.d/S99keenetic-smb-ui stop &&
   tar -xzf keenetic-smb-ui-before-update.tar.gz -C /opt &&
   opkg --force-downgrade install "./$OLD_PACKAGE"
@@ -259,10 +280,12 @@ On first install the package creates it from
 | `local_disks` | USB volume choices by UUID, SMB publication and each volume's Time Machine profile. |
 | `paths` | Samba runtime paths. |
 
-In 1.9.0, change fields from the **Server settings** block in `config.json`,
-retain permissions `0600`, and run `/opt/etc/init.d/S99keenetic-smb-ui restart`.
-Use the controls in each section to save users, remote shares and USB volumes.
-The app generates `/opt/etc/keenetic-smb-ui/smb.conf` when applying the configuration.
+In **SMB server**, click **Save and apply** to write and apply the Samba
+settings. Disable all Time Machine destinations before changing the IP,
+interface, or ports. The panel displays the aggregate share path from
+`config.json`. If you edit that file directly, restart the service with
+`/opt/etc/init.d/S99keenetic-smb-ui restart`. The panel generates
+`/opt/etc/keenetic-smb-ui/smb.conf` from the saved settings.
 
 ## Supported platforms
 

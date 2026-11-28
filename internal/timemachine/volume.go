@@ -10,8 +10,20 @@ import (
 	"strings"
 )
 
+var ErrDirectoryWrite = errors.New("selected SMB user cannot write to the backup directory")
+
+const DirectoryWriteExitCode = 3
+
+// DirectoryAccess records a non-recursive permission change on a pinned target.
+type DirectoryAccess struct {
+	Inode                                 uint64
+	UID, OldGID, NewGID, OldMode, NewMode uint32
+}
+
 type Volume struct {
 	UUID       string `json:"uuid"`
+	Device     string `json:"device,omitempty"`
+	Label      string `json:"label,omitempty"`
 	MountPoint string `json:"mount_point"`
 	Filesystem string `json:"filesystem"`
 	Total      uint64 `json:"total"`

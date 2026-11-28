@@ -3,7 +3,9 @@ package ndms
 
 import (
 	"bufio"
+	"context"
 	"os/exec"
+	"slices"
 	"strings"
 )
 
@@ -20,9 +22,18 @@ func Available() bool {
 	return err == nil
 }
 
+func command(ctx context.Context, query string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "ndmc", "-c", query)
+	// The firmware CLI needs the firmware libraries even when launched by Entware.
+	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, "LD_LIBRARY_PATH=")
+	})
+	return cmd
+}
+
 // ListUsers parses the NDMS user table.
 func ListUsers() ([]User, error) {
-	out, err := exec.Command("ndmc", "-c", "show user").Output()
+	out, err := command(context.Background(), "show user").Output()
 	if err != nil {
 		return nil, err
 	}
