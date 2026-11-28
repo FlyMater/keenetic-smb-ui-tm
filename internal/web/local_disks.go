@@ -2,7 +2,6 @@ package web
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,18 +11,55 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/FlyMater/keenetic-smb-ui-tm/internal/acl"
 	"github.com/FlyMater/keenetic-smb-ui-tm/internal/config"
 	"github.com/FlyMater/keenetic-smb-ui-tm/internal/samba"
 	"github.com/FlyMater/keenetic-smb-ui-tm/internal/timemachine"
 )
 
 type localDiskEdit struct {
-	UUID        string              `json:"uuid"`
-	Publish     bool                `json:"publish"`
-	TimeMachine *timeMachineRequest `json:"time_machine,omitempty"`
+	UUID         string              `json:"uuid"`
+	Publish      bool                `json:"publish"`
+	TimeMachine  *timeMachineRequest `json:"time_machine,omitempty"`
+	WholeDisk    *wholeDiskSelection `json:"whole_disk,omitempty"`
+	formatted    *timemachine.FormatResult
+	renameLegacy bool
+}
+
+type wholeDiskSelection struct {
+	Name string `json:"name"`
+	ID   string `json:"id"`
+}
+
+var errWholeDiskVolume = errors.New("The USB disk changed or no longer has exactly one available volume")
+
+func validateWholeDiskVolume(disks []timemachine.USBDisk, selection wholeDiskSelection, volume timemachine.Volume) error {
+	if selection.Name == "" || selection.ID == "" || volume.UUID == "" {
+		return errWholeDiskVolume
+	}
+	for _, disk := range disks {
+		if disk.Name != selection.Name || disk.ID != selection.ID {
+			continue
+		}
+		device := disk.USBDevice
+		switch len(disk.Partitions) {
+		case 0:
+		case 1:
+			device = disk.Partitions[0]
+		default:
+			return errWholeDiskVolume
+		}
+		if device.Reason == "" && strings.EqualFold(device.UUID, volume.UUID) &&
+			(volume.Device == "" || volume.Device == device.Name) {
+			return nil
+		}
+	}
+	return errWholeDiskVolume
 }
 
 type localDiskRequest struct {
@@ -39,13 +75,42 @@ func (s *Server) handleLocalDisks(w http.ResponseWriter, r *http.Request) {
 		response := map[string]any{
 			"volumes": volumes, "disks": s.cfg.Disks(), "users": timeMachineUsers(s.cfg),
 			"legacy": s.timeMachineLegacyPreview(ctx), "share": s.cfg.SMB.ShareName,
+			"readonly": s.cfg.Web.ReadOnly,
 		}
+		_, active := s.diskShares(s.cfg, s.tm.bindings)
+		folderShares := samba.FolderShares(s.cfg, active)
+		response["folder_shares"] = folderShares
+		planned := s.remoteDirectories(s.cfg)
+		for _, disk := range s.cfg.Disks() {
+			if disk.Publish {
+				planned[disk.Directory] = true
+			}
+		}
+		response["occupied_folder_shares"] = samba.FolderShares(s.cfg, planned)
+		formatCtx, stopFormat := context.WithTimeout(ctx, 8*time.Second)
+		if inventory, formatErr := s.formatter.Inventory(formatCtx); formatErr == nil {
+			response["format_inventory"] = inventory
+			if err == nil && !s.cfg.Web.ReadOnly && diskUUIDInventoryComplete(inventory) {
+				response["forgettable_disks"] = s.forgettableDisks(volumes, inventory)
+			}
+		}
+		stopFormat()
 		if err != nil {
 			response["inventory_error"] = err.Error()
 		}
 		diagnostics := map[string]any{}
 		for _, disk := range s.cfg.Disks() {
-			diagnostics[strings.ToLower(disk.UUID)] = s.tmDiagnostics(disk.UUID)
+			report := s.tmDiagnostics(disk.UUID)
+			if report["published"] == true && disk.Directory != "" {
+				name := folderShares[disk.Directory]
+				if name == "" && !s.cfg.SMB.AggregateDisabled {
+					name = s.cfg.SMB.ShareName + "/" + disk.Directory
+				}
+				if name != "" {
+					report["publication_smb_url"] = s.smbResourceURL(name)
+				}
+			}
+			diagnostics[strings.ToLower(disk.UUID)] = report
 		}
 		response["diagnostics"] = diagnostics
 		writeJSON(w, response)
@@ -55,6 +120,15 @@ func (s *Server) handleLocalDisks(w http.ResponseWriter, r *http.Request) {
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil || request.Disks == nil || decoder.Decode(new(any)) != io.EOF {
 			tmError(w, errors.New("invalid local disk request"), http.StatusBadRequest)
+			return
+		}
+		s.formatStatusMu.Lock()
+		status := s.formatStatus
+		s.formatStatusMu.Unlock()
+		if len(status.retired) != 0 && slices.ContainsFunc(request.Disks, func(edit localDiskEdit) bool {
+			return strings.EqualFold(status.UUID, edit.UUID) && (edit.Publish || edit.TimeMachine != nil && edit.TimeMachine.Enabled)
+		}) {
+			tmError(w, errors.New("Resume setup to remove the previous USB volume settings"), http.StatusConflict)
 			return
 		}
 		timeout := 90 * time.Second
@@ -69,6 +143,7 @@ func (s *Server) handleLocalDisks(w http.ResponseWriter, r *http.Request) {
 			tmError(w, err, http.StatusUnprocessableEntity)
 			return
 		}
+		s.markFormattedDiskPublished(request.Disks)
 		writeJSON(w, map[string]string{"status": "applied"})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -93,18 +168,77 @@ func findDisk(cfg *config.Config, uuid string) config.LocalDisk {
 	return config.LocalDisk{}
 }
 
-var diskName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$`)
+var diskName = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N}._-]{0,79}$`)
 
-func localDirectory(volume timemachine.Volume) string {
-	name := filepath.Base(volume.MountPoint)
-	if filepath.Dir(volume.MountPoint) != "/tmp/mnt" || !diskName.MatchString(name) {
-		name = strings.ToLower(volume.UUID)
+func usbPublicationName(label string) string {
+	words := strings.FieldsFunc(label, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
+	})
+	name := []rune(strings.Join(words, "-"))
+	if len(name) > 42 {
+		name = name[:42]
 	}
-	if !diskName.MatchString(name) {
-		hash := sha256.Sum256([]byte(strings.ToLower(volume.UUID)))
-		name = fmt.Sprintf("%x", hash[:8])
+	if len(name) == 0 {
+		return "USB-Disk"
 	}
-	return "local-" + name
+	return "USB-" + strings.TrimRight(string(name), "-")
+}
+
+func (s *Server) newLocalDirectory(cfg *config.Config, base string) (string, error) {
+	used := map[string]bool{}
+	for _, remote := range cfg.Remotes {
+		used[strings.ToLower(s.shares.Directory(remote))] = true
+	}
+	for _, disk := range cfg.Disks() {
+		used[strings.ToLower(disk.Directory)] = true
+	}
+	for _, folder := range cfg.Folders {
+		name, _, _ := strings.Cut(acl.CleanPath(folder.Path), "/")
+		used[strings.ToLower(name)] = true
+	}
+	items, err := os.ReadDir(cfg.SMB.SharePath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	for _, item := range items {
+		used[strings.ToLower(item.Name())] = true
+	}
+	name := base
+	for suffix := 2; used[strings.ToLower(name)]; suffix++ {
+		name = fmt.Sprintf("%s-%d", base, suffix)
+	}
+	return name, nil
+}
+
+func legacyUSBDirectory(disk config.LocalDisk) bool {
+	return strings.EqualFold(disk.Directory, "local-"+disk.UUID) || strings.HasPrefix(disk.Directory, "local-USB-")
+}
+
+func moveUSBFolderRules(cfg *config.Config, previous, current string) {
+	for i := range cfg.Folders {
+		folder := &cfg.Folders[i]
+		root, relative, nested := strings.Cut(acl.CleanPath(folder.Path), "/")
+		if !strings.EqualFold(root, previous) {
+			continue
+		}
+		folder.Path = current
+		if nested {
+			folder.Path += "/" + relative
+		}
+	}
+}
+
+func (s *Server) migrateUSBDirectories(ctx context.Context) error {
+	if s.tm.paused || !s.cfg.SMB.Enabled {
+		return nil
+	}
+	var edits []localDiskEdit
+	for _, disk := range s.cfg.LocalDisks {
+		if disk.Publish && legacyUSBDirectory(disk) {
+			edits = append(edits, localDiskEdit{UUID: disk.UUID, Publish: true, renameLegacy: true})
+		}
+	}
+	return s.applyLocalDisks(ctx, edits)
 }
 
 func (s *Server) validateDiskLayout(cfg *config.Config) error {
@@ -130,7 +264,10 @@ func (s *Server) validateDiskLayout(cfg *config.Config) error {
 		if !disk.Publish {
 			continue
 		}
-		name, ok := strings.CutPrefix(disk.Directory, "local-")
+		name, ok := strings.CutPrefix(disk.Directory, "USB-")
+		if !ok {
+			name, ok = strings.CutPrefix(disk.Directory, "local-")
+		}
 		if !ok || !diskName.MatchString(name) || roots[strings.ToLower(disk.Directory)] {
 			return fmt.Errorf("USB publication path already exists: %s", disk.Directory)
 		}
@@ -161,7 +298,7 @@ func (s *Server) validateDiskLayout(cfg *config.Config) error {
 }
 
 func (s *Server) openDiskBindings(ctx context.Context, cfg *config.Config, volumes []timemachine.Volume,
-	edits map[string]localDiskEdit, migrating string) (diskBindings, map[string]string, error) {
+	edits map[string]localDiskEdit, migrating string, grants map[string]backupAccess) (diskBindings, map[string]string, error) {
 	bindings := diskBindings{}
 	status := map[string]string{}
 	if !hasDiskSelection(cfg) {
@@ -212,7 +349,7 @@ func (s *Server) openDiskBindings(ctx context.Context, cfg *config.Config, volum
 			backupErr = s.checkPublicationPath(path, false)
 			if backupErr == nil {
 				var target *timemachine.Target
-				target, backupErr = s.openBackupTarget(ctx, cfg, disk, volumes, edit.TimeMachine, uuid == migrating)
+				target, backupErr = s.openBackupTarget(ctx, cfg, disk, volumes, edit.TimeMachine, uuid == migrating, grants)
 				if target != nil {
 					bindings[path] = target
 				}
@@ -222,7 +359,7 @@ func (s *Server) openDiskBindings(ctx context.Context, cfg *config.Config, volum
 			status[uuid] = err.Error()
 			if changed {
 				previous := findDisk(s.cfg, uuid)
-				if ordinaryErr != nil && !previous.Publish || backupErr != nil && (edit.TimeMachine != nil && edit.TimeMachine.CreateFolder || !reflect.DeepEqual(previous.TimeMachine, p)) {
+				if ordinaryErr != nil && (!previous.Publish || edit.renameLegacy) || backupErr != nil && (edit.TimeMachine != nil && edit.TimeMachine.Enabled || !reflect.DeepEqual(previous.TimeMachine, p)) {
 					return bindings, status, fmt.Errorf("%s: %w", uuid, err)
 				}
 			}
@@ -232,7 +369,7 @@ func (s *Server) openDiskBindings(ctx context.Context, cfg *config.Config, volum
 }
 
 func (s *Server) openBackupTarget(ctx context.Context, cfg *config.Config, disk config.LocalDisk,
-	volumes []timemachine.Volume, edit *timeMachineRequest, changeOwner bool) (*timemachine.Target, error) {
+	volumes []timemachine.Volume, edit *timeMachineRequest, changeOwner bool, grants map[string]backupAccess) (*timemachine.Target, error) {
 	p := disk.TimeMachine
 	volume, err := backupVolume(volumes, p)
 	if err != nil {
@@ -279,6 +416,13 @@ func (s *Server) openBackupTarget(ctx context.Context, cfg *config.Config, disk 
 		err = target.Probe(ctx, identity, p.ReadOnly)
 		if err != nil && edit != nil && edit.Migration != nil && !p.ReadOnly {
 			err = errOwnershipRequired
+		} else if errors.Is(err, timemachine.ErrDirectoryWrite) && grants != nil && edit != nil && p.SMBUser && !p.ReadOnly {
+			grant, grantErr := prepareBackupAccess(target, p, findDisk(s.cfg, disk.UUID).TimeMachine, identity)
+			if grantErr == nil {
+				grants[path] = grant
+				return target, nil
+			}
+			err = grantErr
 		}
 	}
 	if err != nil {
@@ -301,15 +445,55 @@ func (s *Server) applyLocalDisks(ctx context.Context, changes []localDiskEdit) (
 	seen := map[string]bool{}
 	var migration *timeMachineRequest
 	changeOwner := ""
+	var physicalDisks []timemachine.USBDisk
 	for _, edit := range changes {
 		uuid := strings.ToLower(edit.UUID)
 		if uuid == "" || seen[uuid] {
 			return errors.New("invalid or duplicate USB volume UUID")
 		}
 		seen[uuid] = true
+		if edit.WholeDisk != nil {
+			volume, err := timemachine.Find(volumes, uuid)
+			if inventoryErr != nil || err != nil || edit.TimeMachine == nil || !edit.TimeMachine.Enabled {
+				return errWholeDiskVolume
+			}
+			if physicalDisks == nil {
+				probe, cancel := context.WithTimeout(ctx, 8*time.Second)
+				inventory, err := s.formatter.Inventory(probe)
+				cancel()
+				if err != nil {
+					return errors.Join(errWholeDiskVolume, err)
+				}
+				physicalDisks = inventory.Disks
+			}
+			if err := validateWholeDiskVolume(physicalDisks, *edit.WholeDisk, volume); err != nil {
+				return err
+			}
+		}
 		previous := findDisk(&old, uuid)
 		disk := previous
 		disk.UUID, disk.Publish = uuid, edit.Publish
+		if edit.renameLegacy {
+			volume, err := timemachine.FindDisk(volumes, uuid, true)
+			if inventoryErr != nil || err != nil {
+				continue // Wait for the original volume to reconnect.
+			}
+			base := strings.TrimPrefix(previous.Directory, "local-")
+			if !strings.HasPrefix(base, "USB-") || !diskName.MatchString(base) {
+				base = usbPublicationName(volume.Label)
+			}
+			disk.Directory, err = s.newLocalDirectory(&next, base)
+			if err != nil {
+				return err
+			}
+			moveUSBFolderRules(&next, previous.Directory, disk.Directory)
+		}
+		if edit.formatted != nil {
+			volume, err := timemachine.Find(volumes, uuid)
+			if err != nil || !edit.formatted.Matches(volume) {
+				return errors.New("USB disk or partition changed or is unavailable")
+			}
+		}
 		if disk.Publish && disk.Directory == "" {
 			if inventoryErr != nil {
 				return inventoryErr
@@ -318,7 +502,10 @@ func (s *Server) applyLocalDisks(ctx context.Context, changes []localDiskEdit) (
 			if err != nil {
 				return err
 			}
-			disk.Directory = localDirectory(volume)
+			disk.Directory, err = s.newLocalDirectory(&next, usbPublicationName(volume.Label))
+			if err != nil {
+				return err
+			}
 		}
 		if req := edit.TimeMachine; req != nil {
 			req.UUID = uuid
@@ -359,7 +546,7 @@ func (s *Server) applyLocalDisks(ctx context.Context, changes []localDiskEdit) (
 		if previous.UUID == "" && !disk.Publish && disk.TimeMachine == nil {
 			continue
 		}
-		if reflect.DeepEqual(previous, disk) && (edit.TimeMachine == nil || !edit.TimeMachine.CreateFolder && edit.TimeMachine.Migration == nil) {
+		if reflect.DeepEqual(previous, disk) && (edit.TimeMachine == nil || !edit.TimeMachine.Enabled) {
 			continue
 		}
 		if disk.Publish {
@@ -385,7 +572,8 @@ func (s *Server) applyLocalDisks(ctx context.Context, changes []localDiskEdit) (
 		}
 		volumes = []timemachine.Volume{}
 	}
-	bindings, statuses, err := s.openDiskBindings(ctx, &next, volumes, edits, changeOwner)
+	grants := map[string]backupAccess{}
+	bindings, statuses, err := s.openDiskBindings(ctx, &next, volumes, edits, changeOwner, grants)
 	if err != nil {
 		bindings.close(true)
 		return err
@@ -399,6 +587,11 @@ func (s *Server) applyLocalDisks(ctx context.Context, changes []localDiskEdit) (
 	if err := samba.ValidateCandidate(ctx, &next, backups, local); err != nil {
 		return err
 	}
+	if next.SMB.Enabled && !s.tm.paused {
+		if err := s.smb.CheckConflicts(ctx, &next, tmEnabled(&next)); err != nil {
+			return err
+		}
+	}
 	tx, err := tmTransaction(&old)
 	if err != nil {
 		return err
@@ -409,6 +602,7 @@ func (s *Server) applyLocalDisks(ctx context.Context, changes []localDiskEdit) (
 	wasRunning := s.smb.Running()
 	previousBindings := s.tm.bindings
 	var stopped, touched, ownerChanged bool
+	var permissionsChanged []string
 	defer func() {
 		if result == nil {
 			return
@@ -421,6 +615,9 @@ func (s *Server) applyLocalDisks(ctx context.Context, changes []localDiskEdit) (
 		}
 		if rollbackErr == nil && ownerChanged {
 			rollbackErr = applyTimeMachineOwnership(rollback, &old, bindings[backupPath(&next, changeOwner)], true)
+		}
+		if rollbackErr == nil {
+			rollbackErr = restoreBackupAccess(bindings, grants, permissionsChanged)
 		}
 		if rollbackErr == nil && touched {
 			rollbackErr = errors.Join(s.switchBindings(&old, previousBindings), tx.Restore())
@@ -437,6 +634,7 @@ func (s *Server) applyLocalDisks(ctx context.Context, changes []localDiskEdit) (
 			result = errors.Join(result, rollbackErr)
 		} else {
 			_ = os.Remove(tmOwnershipPath(&old))
+			_ = os.Remove(backupAccessPath(&old))
 		}
 		s.updateBonjour(rollback)
 	}()
@@ -450,6 +648,31 @@ func (s *Server) applyLocalDisks(ctx context.Context, changes []localDiskEdit) (
 	}
 	if err := removeLegacyDiskLinks(next.SMB.SharePath); err != nil {
 		return err
+	}
+	if err := saveBackupAccess(&old, grants); err != nil {
+		return err
+	}
+	for path, grant := range grants {
+		projected := next
+		projected.TimeMachine = findDisk(&next, grant.UUID).TimeMachine
+		identity, err := existingTimeMachineIdentity(ctx, &projected)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if grant.Permissions.UID != identity.UID && grant.Permissions.NewGID != identity.GID {
+			return errors.New("SMB account changed before applying backup directory permissions")
+		}
+		permissionsChanged = append(permissionsChanged, path)
+		target := bindings[path]
+		if err := target.ApplyDirectoryAccess(grant.Permissions, false); err != nil {
+			return err
+		}
+		if err := target.Probe(ctx, identity, false); err != nil {
+			return err
+		}
 	}
 	if changeOwner != "" {
 		p := migration.TimeMachine
@@ -500,7 +723,7 @@ func (s *Server) applyLocalDisks(ctx context.Context, changes []localDiskEdit) (
 		}
 	}
 	if err := s.cfg.Update(func(cfg *config.Config) error {
-		cfg.LocalDisks, cfg.TimeMachine, cfg.SMB = next.LocalDisks, next.TimeMachine, next.SMB
+		cfg.LocalDisks, cfg.TimeMachine, cfg.SMB, cfg.Folders = next.LocalDisks, next.TimeMachine, next.SMB, next.Folders
 		return nil
 	}); err != nil {
 		return err
@@ -512,6 +735,7 @@ func (s *Server) applyLocalDisks(ctx context.Context, changes []localDiskEdit) (
 		return err
 	}
 	_ = os.Remove(tmOwnershipPath(&old))
+	_ = os.Remove(backupAccessPath(&old))
 	previousBindings.close(false)
 	for _, target := range bindings {
 		target.KeepCreatedFolder()

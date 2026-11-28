@@ -29,4 +29,6 @@ Third-party components
   Entware feed as a runtime dependency; not bundled with this package.
 - cifs-utils — GPL-2.0-or-later, optional system tools.
 - godbus/dbus — BSD-2-Clause, statically linked. See packaging/licenses/godbus-dbus.txt.
+- brutella/dnssd and its DNS and networking dependencies are statically linked.
+  See their license files in packaging/licenses/.
 - Go standard library — BSD-3-Clause, statically linked at build time.

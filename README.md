@@ -304,6 +304,25 @@ Disk choices follow volume UUIDs. When a volume disconnects its shares are
 withdrawn until it returns. Upgrades preserve a previously configured Time
 Machine target. Select the USB volumes you want in the aggregate share.
 
+In **USB disks**, partitions appear under their physical disk. Select the
+**Time Machine** checkbox beside a partition to use it as-is or format that
+partition. Select the physical disk to use its sole available volume or create
+one GPT partition across the disk. A disk with multiple partitions, including
+EFI and unmounted partitions, requires formatting when selected as a whole.
+Click **Apply disk selection**. The formatting confirmation lists the volumes
+to erase and their SMB publications.
+
+Formatting requires the Entware packages `sfdisk`, `wipefs`, and `blockdev`,
+plus the formatter for your chosen filesystem. Install `e2fsprogs` for ext4,
+`mkhfs` for HFS+, or `ntfs-3g-utils` for NTFS. The corresponding filesystem
+driver must be active on the router.
+
+For USB recovery on a Mac, open the `.sparsebundle` in Finder on an HFS+ or
+readable NTFS volume, then select its backup history in Migration Assistant.
+Windows can copy the bundle files from an NTFS volume. If Keenetic does not mount
+the new volume automatically, reconnect the disk and resume setup with
+**Use without formatting**.
+
 ## Updates
 
 Since version 1.8.1, **Settings → Check for updates** uses

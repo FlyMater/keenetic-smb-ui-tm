@@ -25,8 +25,8 @@ const VIEW_TITLES = {
 async function api(path, opts = {}) {
   const res = await fetch(path, {
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
     ...opts,
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'keenetic-smb-ui', ...opts.headers },
   });
   if (res.status === 401) {
     showLogin('Сессия истекла, войдите заново');
@@ -34,8 +34,11 @@ async function api(path, opts = {}) {
   }
   const ct = res.headers.get('content-type') || '';
   if (!res.ok) {
-    const detail = ct.includes('json') ? (await res.json().catch(() => ({}))).error : '';
-    throw new Error(detail || `${res.status} ${res.statusText}`);
+    const detail = ct.includes('json') ? await res.json().catch(() => ({})) : {};
+    const error = new Error(detail.error || `${res.status} ${res.statusText}`);
+    error.field = detail.field;
+    error.status = res.status;
+    throw error;
   }
   return ct.includes('json') ? res.json() : res.text();
 }
@@ -89,10 +92,15 @@ function show(view) {
   if (view === 'logs') loadLogs();
   if (view === 'acl') loadAcl();
   if (view === 'smb') {
+    restoreDiskFormatStatus();
     loadLocalDisks();
     if (backupLink) $('smb-disks').scrollIntoView();
   }
-  if (view === 'settings' || view === 'smb' || view === 'shares' || view === 'users') fillForms();
+  if (view === 'smb') {
+    loadSMBSettings();
+    loadSMBConflicts();
+  }
+  if (view === 'settings' || view === 'shares' || view === 'users') fillForms();
   if (view !== 'logs' && view !== 'acl') refresh();
   refreshI18nSoon();
 }
@@ -384,10 +392,159 @@ function collectUsers() {
   }));
 }
 
+const smbFields = {
+  listen_ip: 'smb-ip', bind_device: 'smb-dev', ports: 'smb-ports', share_name: 'smb-share',
+  server_string: 'smb-name', workgroup: 'smb-wg', min_protocol: 'smb-min', max_protocol: 'smb-max',
+  enabled: 'smb-enabled', guest_ok: 'smb-guest', share_readonly: 'smb-sharero',
+  force_user: 'smb-forceuser', extra_options: 'smb-extra',
+};
+const smbProtocols = ['SMB2', 'SMB2_02', 'SMB2_10', 'SMB3_00', 'SMB3_02', 'SMB3', 'SMB3_11'];
+const smbSettingsEndpoint = '/api/smb/settings';
+const smbConflictsEndpoint = '/api/smb/conflicts';
+let smbConflictReport;
+let smbConflictBusy = false;
+let smbSettings;
+let smbBusy = false;
+
+function renderSMBConflicts(report, error) {
+  smbConflictReport = report;
+  const lines = (report?.listeners || []).map(({ address, port, owner }) =>
+    t('Порт занят') + ' · ' + (address.includes(':') ? '[' + address + ']' : address) + ':' + port + ' · ' + t(owner));
+  if (report?.autostart) lines.push(t('При запуске Entware его Samba может занять нужный порт.'));
+  if (report?.reason) lines.push(t(report.reason));
+  if (error) lines.push(t(error.message));
+  $('smb-conflict-status').textContent = lines.join('\n') || t('Конфликтов портов SMB не обнаружено.');
+  $('smb-resolve-conflict').classList.toggle('hidden', !report?.id);
+}
+
+async function loadSMBConflicts(useDraft = false) {
+  if (smbConflictBusy) return;
+  smbConflictBusy = true;
+  $('smb-check-conflicts').disabled = $('smb-resolve-conflict').disabled = true;
+  try {
+    const query = useDraft ? '?' + new URLSearchParams({ ip: $('smb-ip').value.trim(), ports: $('smb-ports').value.trim() }) : '';
+    renderSMBConflicts(await api(smbConflictsEndpoint + query));
+  } catch (error) {
+    renderSMBConflicts(undefined, error);
+  } finally {
+    smbConflictBusy = false;
+    $('smb-check-conflicts').disabled = $('smb-resolve-conflict').disabled = false;
+  }
+}
+
+async function resolveSMBConflict() {
+  if (smbConflictBusy || !smbConflictReport?.id) return;
+  if (!window.confirm(t('Остановить отдельную Samba Entware и отключить её автозапуск?'))) return;
+  smbConflictBusy = true;
+  $('smb-check-conflicts').disabled = $('smb-resolve-conflict').disabled = true;
+  try {
+    renderSMBConflicts(await api(smbConflictsEndpoint + '/resolve', {
+      method: 'POST', body: JSON.stringify({ id: smbConflictReport.id }),
+    }));
+  } catch (error) {
+    renderSMBConflicts(undefined, error);
+  } finally {
+    smbConflictBusy = false;
+    $('smb-check-conflicts').disabled = $('smb-resolve-conflict').disabled = false;
+  }
+}
+
+function renderSMBSettings(report) {
+  smbSettings = report;
+  for (const [key, id] of Object.entries(smbFields)) {
+    const control = $(id);
+    const value = report.settings[key];
+    if (control.type === 'checkbox') control.checked = value;
+    else if (key === 'extra_options') control.value = (value || []).join('\n');
+    else {
+      if (control.tagName === 'SELECT') {
+        const protocols = smbProtocols.includes(value) ? smbProtocols : [value, ...smbProtocols];
+        control.replaceChildren(...protocols.map((protocol) => new Option(protocol, protocol)));
+      }
+      control.value = value;
+    }
+    control.disabled = report.readonly || !!report.locked[key];
+    control.removeAttribute('aria-invalid');
+  }
+  $('smb-path').value = report.share_path;
+  for (const [id, reason] of [
+    ['smb-enabled-lock', report.locked.enabled],
+    ['smb-network-lock', report.locked.listen_ip],
+  ]) {
+    $(id).classList.toggle('hidden', !reason);
+    $(id).textContent = reason ? t(reason) : '';
+  }
+  $('smb-acl-lock').classList.toggle('hidden', !report.locked.share_readonly);
+  $('smb-acl-reason').textContent = report.locked.share_readonly ? t(report.locked.share_readonly) : '';
+  for (const id of ['smb-save', 'smb-start', 'smb-stop', 'smb-restart']) $(id).disabled = report.readonly;
+}
+
+async function loadSMBSettings() {
+  if (smbBusy || $('smb-start').disabled && !smbSettings?.readonly) return;
+  try {
+    const report = await api(smbSettingsEndpoint);
+    if (state.view === 'smb' && !smbBusy) renderSMBSettings(report);
+  } catch (error) {
+    if (state.view === 'smb') $('smb-msg').textContent = t('Не удалось загрузить настройки') + ' — ' + error.message;
+  }
+}
+
+function collectSMBPatch() {
+  const patch = {};
+  for (const [key, id] of Object.entries(smbFields)) {
+    const control = $(id);
+    if (control.disabled) continue;
+    let value = control.type === 'checkbox' ? control.checked : control.value.trim();
+    const previous = smbSettings.settings[key];
+    if (key === 'extra_options') {
+      if (value === (previous || []).join('\n').trim()) continue;
+      value = value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    }
+    if (value !== previous) patch[key] = value;
+  }
+  return patch;
+}
+
+async function saveSMBSettings(event) {
+  event.preventDefault();
+  if (smbBusy || !smbSettings || smbSettings.readonly || $('smb-start').disabled) return;
+  const form = $('smb-settings-form');
+  const patch = collectSMBPatch();
+  if (!Object.keys(patch).length) return;
+  for (const id of Object.values(smbFields)) $(id).removeAttribute('aria-invalid');
+  const actions = ['smb-save', 'smb-start', 'smb-stop', 'smb-restart'];
+  smbBusy = form.inert = true;
+  actions.forEach((id) => { $(id).disabled = true; });
+  $('smb-msg').textContent = t('Сохраняю настройки SMB…');
+  let invalid;
+  try {
+    renderSMBSettings(await api(smbSettingsEndpoint, { method: 'PATCH', body: JSON.stringify(patch) }));
+    state.cfg = null;
+    $('smb-msg').textContent = t('Настройки SMB применены.');
+    await loadLocalDisks(true);
+    refresh();
+  } catch (error) {
+    $('smb-msg').textContent = t('Ошибка: ') + t(error.message);
+    if (error.status === 409) await loadSMBConflicts(true);
+    if (Object.keys(patch).some((key) => $('smb-advanced').contains($(smbFields[key])))) {
+      $('smb-advanced').open = true;
+    }
+    if (Object.hasOwn(smbFields, error.field)) {
+      invalid = $(smbFields[error.field]);
+      if ($('smb-advanced').contains(invalid)) $('smb-advanced').open = true;
+      invalid.setAttribute('aria-invalid', 'true');
+    }
+  } finally {
+    smbBusy = form.inert = false;
+    actions.forEach((id) => { $(id).disabled = smbSettings.readonly; });
+    invalid?.focus();
+  }
+}
+
 async function fillForms() {
   const view = state.view;
-  const message = view === 'smb' ? $('smb-msg') : view === 'settings' ? $('cfg-msg') : null;
-  const actionPending = () => view === 'smb' ? $('smb-start').disabled : view === 'settings' && $('cfg-save').disabled;
+  const message = view === 'settings' ? $('cfg-msg') : null;
+  const actionPending = () => view === 'settings' && $('cfg-save').disabled;
   if (actionPending()) return;
   if (message && !state.cfg) message.textContent = t('Загрузка настроек…');
   try {
@@ -401,22 +558,6 @@ async function fillForms() {
   if (view !== state.view || actionPending()) return;
   if (message) message.textContent = '';
   const c = state.cfg;
-  if (state.view === 'smb') {
-    $('smb-ip').value = c.smb.listen_ip;
-    $('smb-dev').value = c.smb.bind_device;
-    $('smb-wg').value = c.smb.workgroup;
-    $('smb-name').value = c.smb.server_string;
-    $('smb-share').value = c.smb.share_name;
-    $('smb-path').value = c.smb.share_path || '';
-    $('smb-ports').value = c.smb.ports || '445';
-    $('smb-sharero').checked = !!c.smb.share_readonly;
-    $('smb-forceuser').checked = c.smb.force_user !== false;
-    $('smb-extra').value = (c.smb.extra_options || []).join('\n');
-    $('smb-min').value = c.smb.min_protocol;
-    $('smb-max').value = c.smb.max_protocol;
-    $('smb-enabled').checked = !!c.smb.enabled;
-    $('smb-guest').checked = !!c.smb.guest_ok;
-  }
   if (state.view === 'shares') {
     const body = $('remotes');
     body.innerHTML = '';
@@ -596,6 +737,9 @@ async function startApp() {
   ];
   const serviceButtons = serviceActions.map(([id]) => $(id));
   const serviceMessage = $('smb-msg');
+  $('smb-settings-form').onsubmit = saveSMBSettings;
+  $('smb-check-conflicts').onclick = () => loadSMBConflicts(true);
+  $('smb-resolve-conflict').onclick = resolveSMBConflict;
   for (const [id, action, progress, success] of serviceActions) {
     $(id).onclick = () => runButtonAction(serviceButtons, serviceMessage, progress, async () => {
       try {
@@ -606,6 +750,7 @@ async function startApp() {
         serviceMessage.textContent = t(success);
       } finally {
         refresh();
+        if (action !== 'stop') loadSMBConflicts();
       }
     });
   }

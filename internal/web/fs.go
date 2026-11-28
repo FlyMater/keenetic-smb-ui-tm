@@ -149,7 +149,7 @@ func (s *Server) shareAbs(rel string) (string, error) {
 	if abs != root && !strings.HasPrefix(abs, root+string(os.PathSeparator)) {
 		return "", os.ErrPermission
 	}
-	if name := samba.LocalDirectory(rel); name != "" && !s.localDirectoryVisible(root, name) {
+	if name := samba.LocalDirectory(s.cfg, rel); name != "" && !s.localDirectoryVisible(root, name) {
 		return "", os.ErrPermission
 	}
 	for path := abs; path != root; path = filepath.Dir(path) {
@@ -176,7 +176,7 @@ func (s *Server) shareAbs(rel string) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			if name := samba.LocalDirectory(resolvedRel); name != "" && !s.localDirectoryVisible(root, name) {
+			if name := samba.LocalDirectory(s.cfg, resolvedRel); name != "" && !s.localDirectoryVisible(root, name) {
 				return "", os.ErrPermission
 			}
 		}
@@ -303,7 +303,7 @@ func (s *Server) handleFS(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, d := range dirents {
 		name := d.Name()
-		if rel == "" && samba.LocalDirectory(name) != "" && !s.localDirectoryVisible(abs, name) {
+		if disk := samba.LocalDirectory(s.cfg, name); rel == "" && disk != "" && !s.localDirectoryVisible(abs, disk) {
 			continue
 		}
 		if d.Type()&os.ModeSymlink != 0 {

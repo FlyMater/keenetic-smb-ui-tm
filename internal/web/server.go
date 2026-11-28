@@ -21,6 +21,7 @@ import (
 	"github.com/FlyMater/keenetic-smb-ui-tm/internal/samba"
 	"github.com/FlyMater/keenetic-smb-ui-tm/internal/shares"
 	"github.com/FlyMater/keenetic-smb-ui-tm/internal/stats"
+	"github.com/FlyMater/keenetic-smb-ui-tm/internal/timemachine"
 )
 
 //go:embed assets
@@ -28,16 +29,21 @@ var assets embed.FS
 
 // Server bundles HTTP handlers with the domain managers.
 type Server struct {
-	operations sync.RWMutex
-	tm         timeMachineRuntime
-	cfg        *config.Config
-	smb        *samba.Manager
-	shares     *shares.Manager
-	stats      *stats.Collector
-	sessions   *sessions
-	http       *http.Server
-	ctx        context.Context
-	cancel     context.CancelFunc
+	operations          sync.RWMutex
+	tm                  timeMachineRuntime
+	formatter           timemachine.DiskFormatter
+	formatConfirmations map[string]diskFormatConfirmation
+	formatStatusMu      sync.Mutex
+	formatStatus        diskFormatStatus
+	formatSequence      uint64
+	cfg                 *config.Config
+	smb                 *samba.Manager
+	shares              *shares.Manager
+	stats               *stats.Collector
+	sessions            *sessions
+	http                *http.Server
+	ctx                 context.Context
+	cancel              context.CancelFunc
 }
 
 // New wires the server.
@@ -49,13 +55,14 @@ func New(cfg *config.Config) (*Server, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		cfg:      cfg,
-		smb:      samba.New(cfg),
-		shares:   sh,
-		stats:    stats.New(cfg.Stats.HistoryLen, paths),
-		sessions: newSessions(),
-		ctx:      ctx,
-		cancel:   cancel,
+		cfg:       cfg,
+		smb:       samba.New(cfg),
+		shares:    sh,
+		stats:     stats.New(cfg.Stats.HistoryLen, paths),
+		sessions:  newSessions(),
+		ctx:       ctx,
+		cancel:    cancel,
+		formatter: timemachine.USBFormatter{},
 	}
 	s.materializeLocales()
 	startSizeWorker()
@@ -68,6 +75,9 @@ func New(cfg *config.Config) (*Server, error) {
 	mux.HandleFunc("/api/status", s.auth(s.handleStatus))
 	mux.HandleFunc("/api/config", s.auth(s.handleConfig))
 	mux.HandleFunc("/api/settings", s.auth(s.handleSettings))
+	mux.HandleFunc("/api/smb/settings", s.auth(s.handleSMBSettings))
+	mux.HandleFunc("/api/smb/conflicts", s.auth(s.handleSMBConflicts))
+	mux.HandleFunc("/api/smb/conflicts/resolve", s.auth(s.handleResolveSMBConflict))
 	mux.HandleFunc("/api/config/raw", s.auth(s.handleRawConfig))
 	mux.HandleFunc("/api/service", s.auth(s.handleService))
 	mux.HandleFunc("/api/remotes", s.auth(s.handleRemotes))
@@ -82,6 +92,10 @@ func New(cfg *config.Config) (*Server, error) {
 	mux.HandleFunc("/api/logs", s.auth(s.handleLogs))
 	mux.HandleFunc("/api/update", s.auth(s.handleUpdate))
 	mux.HandleFunc("/api/local-disks", s.auth(s.handleLocalDisks))
+	mux.HandleFunc("/api/local-disks/forget", s.auth(s.handleForgetLocalDisk))
+	mux.HandleFunc("/api/local-disks/format", s.auth(s.handleDiskFormat))
+	mux.HandleFunc("/api/local-disks/format/status", s.handleDiskFormatStatus)
+	mux.HandleFunc("/api/local-disks/format/resume", s.auth(s.handleResumeDiskFormat))
 	mux.HandleFunc("/api/time-machine", s.auth(s.handleTimeMachine))
 	mux.HandleFunc("/api/time-machine/", s.auth(s.handleTimeMachine))
 
@@ -197,9 +211,7 @@ func (s *Server) Bootstrap() {
 
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.authenticated(r) {
-			w.Header().Set("WWW-Authenticate", `Basic realm="keenetic-smb-ui"`)
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		if !s.requireAuthentication(w, r) {
 			return
 		}
 		if r.Method == http.MethodGet {
@@ -219,6 +231,20 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+func (s *Server) requireAuthentication(w http.ResponseWriter, r *http.Request) bool {
+	if s.authenticated(r) {
+		return true
+	}
+	// Keep the Basic challenge for command-line clients. The panel handles
+	// the 401 through its own login form.
+	if _, err := r.Cookie(sessionCookie); err != nil &&
+		r.Header.Get("Sec-Fetch-Mode") == "" && r.Header.Get("X-Requested-With") != "keenetic-smb-ui" {
+		w.Header().Set("WWW-Authenticate", `Basic realm="keenetic-smb-ui"`)
+	}
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
+	return false
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -363,6 +389,11 @@ func (s *Server) handleService(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	switch action {
 	case "start", "restart":
+		if s.cfg.SMB.Enabled {
+			if err = s.smb.CheckConflicts(ctx, s.cfg, tmEnabled(s.cfg)); err != nil {
+				break
+			}
+		}
 		s.tm.paused = false
 		if changed, e := s.smb.EnsureBindIP(); e != nil {
 			err = e

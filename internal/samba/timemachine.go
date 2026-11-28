@@ -120,7 +120,7 @@ func ValidateTimeMachine(cfg *config.Config, target string) error {
 	}
 	for _, folder := range cfg.Folders {
 		rel := acl.CleanPath(folder.Path)
-		if !folder.Enabled || rel == "" || LocalDirectory(rel) != "" {
+		if !folder.Enabled || rel == "" || LocalDirectory(cfg, rel) != "" {
 			continue
 		}
 		if rel == ".." || strings.HasPrefix(rel, "../") || strings.ContainsAny(rel, "\r\n\\%\x00") {
@@ -175,6 +175,14 @@ func ValidatePassword(password string) error {
 }
 
 func ValidateCandidate(ctx context.Context, cfg *config.Config, targets map[string]string, local map[string]bool) error {
+	return validateCandidate(ctx, cfg, targets, local, false)
+}
+
+func ValidateSMBSettings(ctx context.Context, cfg *config.Config, targets map[string]string, local map[string]bool) error {
+	return validateCandidate(ctx, cfg, targets, local, true)
+}
+
+func validateCandidate(ctx context.Context, cfg *config.Config, targets map[string]string, local map[string]bool, strict bool) error {
 	f, err := os.CreateTemp("", "keenetic-smb-testparm-*")
 	if err != nil {
 		return err
@@ -185,8 +193,16 @@ func ValidateCandidate(ctx context.Context, cfg *config.Config, targets map[stri
 	if err := errors.Join(err, closeErr); err != nil {
 		return err
 	}
-	if out, err := exec.CommandContext(ctx, "testparm", "-s", f.Name()).CombinedOutput(); err != nil {
+	out, err := exec.CommandContext(ctx, "testparm", "-s", f.Name()).CombinedOutput()
+	if err != nil {
 		return fmt.Errorf("testparm: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	if strict {
+		for _, line := range strings.Split(string(out), "\n") {
+			if strings.Contains(line, "Unknown parameter encountered") || strings.Contains(line, "Ignoring invalid value") {
+				return fmt.Errorf("testparm: %s", strings.TrimSpace(line))
+			}
+		}
 	}
 	return nil
 }
@@ -251,9 +267,13 @@ func DeleteUnix(ctx context.Context, name string) error {
 }
 
 func CheckListener(ctx context.Context, ip string) error {
+	return CheckSMBPort(ctx, ip, "445")
+}
+
+func CheckSMBPort(ctx context.Context, ip, port string) error {
 	dialer := net.Dialer{Timeout: 300 * time.Millisecond}
 	for i := 0; i < 10; i++ {
-		con, err := dialer.DialContext(ctx, "tcp4", net.JoinHostPort(ip, "445"))
+		con, err := dialer.DialContext(ctx, "tcp4", net.JoinHostPort(ip, port))
 		if err == nil {
 			return con.Close()
 		}
