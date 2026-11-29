@@ -1,6 +1,6 @@
 Package: keenetic-smb-ui
 Version: __VERSION__
-Depends: libc, samba4-server, samba4-client, blkid
+Depends: libc, samba4-server, samba4-client, samba4-utils, blkid, smartmontools, smartmontools-drivedb
 Source: https://github.com/FlyMater/keenetic-smb-ui-tm
 SourceName: keenetic-smb-ui
 License: AGPL-3.0-or-later

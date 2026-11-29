@@ -89,7 +89,7 @@ func (s *Server) handleLocalDisks(w http.ResponseWriter, r *http.Request) {
 		response["occupied_folder_shares"] = samba.FolderShares(s.cfg, planned)
 		formatCtx, stopFormat := context.WithTimeout(ctx, 8*time.Second)
 		if inventory, formatErr := s.formatter.Inventory(formatCtx); formatErr == nil {
-			response["format_inventory"] = inventory
+			response["format_inventory"] = s.localSMARTInventory(inventory)
 			if err == nil && !s.cfg.Web.ReadOnly && diskUUIDInventoryComplete(inventory) {
 				response["forgettable_disks"] = s.forgettableDisks(volumes, inventory)
 			}

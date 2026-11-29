@@ -42,3 +42,7 @@ func (*Target) ApplyOwnership(context.Context, io.Reader, Identity, bool) error 
 
 func IsMount(string) (bool, error)                              { return false, errPlatform }
 func ValidateAggregateMounts(string, []string, ...string) error { return errPlatform }
+
+func SMARTDevices([]string, string) map[string]SMARTDevice { return nil }
+func USBDeviceForSMART(string, string) SMARTDevice         { return SMARTDevice{} }
+func (SMARTDevice) Present() bool                          { return false }

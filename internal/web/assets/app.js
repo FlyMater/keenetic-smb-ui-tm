@@ -269,12 +269,43 @@ function sparkline(el, series, max, color, unit) {
     `<text x="${w - pad.r}" y="${pad.t + 9}" text-anchor="end">${last.toFixed(unit === '%' ? 0 : 1)}${unit || ''}</text>`;
 }
 
+const smartHealthLabels = new Map([
+  ['ok', ['ok', 'В норме']],
+  ['warning', ['warn', 'Внимание']],
+  ['critical', ['err', 'Критично']],
+]);
+const smartReasons = new Map([
+  ['smart_failed', 'Диск сообщил о критическом состоянии SMART'],
+  ['threshold', 'Достигнут критический порог SMART'],
+  ['past_threshold', 'Ранее был достигнут порог SMART'],
+  ['media_errors', 'Обнаружены ошибки носителя'],
+  ['reallocated_sectors', 'Обнаружены переназначенные секторы'],
+  ['pending_sectors', 'Есть секторы, ожидающие переназначения'],
+  ['uncorrectable_sectors', 'Обнаружены неисправимые секторы'],
+]);
+
+function smartTemperature(disk) {
+  return Number.isFinite(disk.temperature_c) ? `${disk.temperature_c} °C` : '—';
+}
+
+function smartHealthBadge(disk) {
+  const label = smartHealthLabels.get(disk.smart_health);
+  if (!label) return '—';
+  const [color, text] = label;
+  const pill = document.createElement('span');
+  pill.className = 'pill ' + color;
+  pill.textContent = text;
+  const reason = smartReasons.get(disk.smart_reason);
+  if (reason) pill.title = reason;
+  return pill;
+}
+
 function renderOverviewDisks(disks, root, share) {
   const rows = $('ov-disks');
   rows.replaceChildren();
   if (!disks.length) {
     const cell = rows.insertRow().insertCell();
-    cell.colSpan = 4;
+    cell.colSpan = 6;
     cell.className = 'hint';
     cell.textContent = 'нет данных';
     return;
@@ -302,6 +333,8 @@ function renderOverviewDisks(disks, root, share) {
     used.appendChild(usage);
     row.insertCell().textContent = fmtBytes(disk.free);
     row.insertCell().textContent = fmtBytes(disk.total);
+    row.insertCell().textContent = smartTemperature(disk);
+    row.insertCell().append(smartHealthBadge(disk));
   }
 }
 
@@ -320,7 +353,7 @@ async function refresh() {
     $('ov-share').textContent = '\\\\' + st.smb_ip + '\\' + st.share;
     $('ov-root').textContent = st.root;
     $('ov-root').title = st.root;
-    $('ov-sessions').textContent = s.sessions;
+    $('ov-sessions').textContent = s.sessions_available === false ? '—' : (s.sessions ?? '—');
     $('ov-net').innerHTML = `<span class="rx">↓ ${s.rx_kbps.toFixed(0)}</span> <span class="tx">↑ ${s.tx_kbps.toFixed(0)}</span> <small>КБ/с</small>`;
 
     const hist = s.history || [];

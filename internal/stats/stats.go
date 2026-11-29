@@ -5,7 +5,6 @@ package stats
 import (
 	"bufio"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,36 +13,41 @@ import (
 
 // Point is one sample of the timeline shown in the UI.
 type Point struct {
-	TS       int64   `json:"ts"`
-	Load1    float64 `json:"load1"`
-	MemUsed  float64 `json:"mem_used"` // percent
-	RxKBps   float64 `json:"rx_kbps"`
-	TxKBps   float64 `json:"tx_kbps"`
-	Sessions int     `json:"sessions"`
+	TS                int64   `json:"ts"`
+	Load1             float64 `json:"load1"`
+	MemUsed           float64 `json:"mem_used"` // percent
+	RxKBps            float64 `json:"rx_kbps"`
+	TxKBps            float64 `json:"tx_kbps"`
+	Sessions          int     `json:"sessions"`
+	SessionsAvailable bool    `json:"sessions_available"`
 }
 
 // Disk is a mounted filesystem with usage.
 type Disk struct {
-	Source string  `json:"source"`
-	Path   string  `json:"path"`
-	Total  uint64  `json:"total"`
-	Used   uint64  `json:"used"`
-	Free   uint64  `json:"free"`
-	UsedPC float64 `json:"used_pc"`
+	Source       string  `json:"source"`
+	Path         string  `json:"path"`
+	Total        uint64  `json:"total"`
+	Used         uint64  `json:"used"`
+	Free         uint64  `json:"free"`
+	UsedPC       float64 `json:"used_pc"`
+	TemperatureC *int    `json:"temperature_c,omitempty"`
+	SMARTHealth  string  `json:"smart_health,omitempty"`
+	SMARTReason  string  `json:"smart_reason,omitempty"`
 }
 
 // Snapshot is the full current state returned to the UI.
 type Snapshot struct {
-	UptimeSec int64      `json:"uptime_sec"`
-	Load      [3]float64 `json:"load"`
-	MemTotal  uint64     `json:"mem_total"`
-	MemFree   uint64     `json:"mem_free"`
-	MemUsedPC float64    `json:"mem_used_pc"`
-	RxKBps    float64    `json:"rx_kbps"`
-	TxKBps    float64    `json:"tx_kbps"`
-	Sessions  int        `json:"sessions"`
-	Disks     []Disk     `json:"disks"`
-	History   []Point    `json:"history"`
+	UptimeSec         int64      `json:"uptime_sec"`
+	Load              [3]float64 `json:"load"`
+	MemTotal          uint64     `json:"mem_total"`
+	MemFree           uint64     `json:"mem_free"`
+	MemUsedPC         float64    `json:"mem_used_pc"`
+	RxKBps            float64    `json:"rx_kbps"`
+	TxKBps            float64    `json:"tx_kbps"`
+	Sessions          int        `json:"sessions"`
+	SessionsAvailable bool       `json:"sessions_available"`
+	Disks             []Disk     `json:"disks"`
+	History           []Point    `json:"history"`
 }
 
 // Collector keeps previous counters for rate calculation.
@@ -66,7 +70,7 @@ func New(maxLen int) *Collector {
 }
 
 // Sample reads counters and current values.
-func (c *Collector) Sample(diskPaths []string) Snapshot {
+func (c *Collector) Sample(diskPaths []string, sessions int, sessionsAvailable bool) Snapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -90,16 +94,18 @@ func (c *Collector) Sample(diskPaths []string) Snapshot {
 	c.lastNet = cur
 	c.lastTime = now
 
-	snap.Sessions = countSessions()
+	snap.Sessions = sessions
+	snap.SessionsAvailable = sessionsAvailable
 	snap.Disks = sampleDisks(diskPaths)
 
 	point := Point{
-		TS:       now.Unix(),
-		Load1:    snap.Load[0],
-		MemUsed:  snap.MemUsedPC,
-		RxKBps:   snap.RxKBps,
-		TxKBps:   snap.TxKBps,
-		Sessions: snap.Sessions,
+		TS:                now.Unix(),
+		Load1:             snap.Load[0],
+		MemUsed:           snap.MemUsedPC,
+		RxKBps:            snap.RxKBps,
+		TxKBps:            snap.TxKBps,
+		Sessions:          snap.Sessions,
+		SessionsAvailable: snap.SessionsAvailable,
 	}
 	c.history = append(c.history, point)
 	if len(c.history) > c.maxLen {
@@ -223,25 +229,6 @@ func readNet() netCounters {
 		c.tx += tx
 	}
 	return c
-}
-
-func countSessions() int {
-	out, err := exec.Command("smbstatus", "-P").Output()
-	if err != nil {
-		return 0
-	}
-	n := 0
-	sc := bufio.NewScanner(strings.NewReader(string(out)))
-	for sc.Scan() {
-		line := sc.Text()
-		if strings.Contains(line, "PID") && strings.Contains(line, "Username") {
-			continue
-		}
-		if strings.TrimSpace(line) != "" && len(strings.Fields(line)) >= 4 {
-			n++
-		}
-	}
-	return n
 }
 
 func round2(v float64) float64 {
