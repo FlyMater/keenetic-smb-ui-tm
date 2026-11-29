@@ -298,7 +298,7 @@ func (s *Server) validateDiskLayout(cfg *config.Config) error {
 }
 
 func (s *Server) openDiskBindings(ctx context.Context, cfg *config.Config, volumes []timemachine.Volume,
-	edits map[string]localDiskEdit, migrating string, grants map[string]backupAccess) (diskBindings, map[string]string, error) {
+	edits map[string]localDiskEdit, migrating string, grants map[string]backupAccess, keep diskBindings) (diskBindings, map[string]string, error) {
 	bindings := diskBindings{}
 	status := map[string]string{}
 	if !hasDiskSelection(cfg) {
@@ -330,29 +330,39 @@ func (s *Server) openDiskBindings(ctx context.Context, cfg *config.Config, volum
 		}
 		var ordinaryErr, backupErr error
 		if disk.Publish {
-			var volume timemachine.Volume
-			volume, ordinaryErr = timemachine.FindDisk(volumes, uuid, true)
 			path := filepath.Join(cfg.SMB.SharePath, disk.Directory)
+			var target *timemachine.Target
+			ordinaryErr = s.checkPublicationPath(path, true)
 			if ordinaryErr == nil {
-				ordinaryErr = s.checkPublicationPath(path, true)
-			}
-			if ordinaryErr == nil {
-				var target *timemachine.Target
-				target, ordinaryErr = timemachine.OpenTarget(volume, "", nil)
-				if ordinaryErr == nil {
-					bindings[path] = target
+				if previous := keep[path]; previous != nil {
+					target, ordinaryErr = previous.ReopenAfterProbeError(volumes, uuid, "")
 				}
+				if ordinaryErr == nil {
+					var volume timemachine.Volume
+					volume, ordinaryErr = timemachine.FindDisk(volumes, uuid, true)
+					if ordinaryErr == nil {
+						target, ordinaryErr = timemachine.OpenTarget(volume, "", nil)
+					}
+				}
+			}
+			if target != nil {
+				bindings[path] = target
 			}
 		}
 		if backup {
 			path := backupPath(cfg, uuid)
+			var target *timemachine.Target
 			backupErr = s.checkPublicationPath(path, false)
 			if backupErr == nil {
-				var target *timemachine.Target
-				target, backupErr = s.openBackupTarget(ctx, cfg, disk, volumes, edit.TimeMachine, uuid == migrating, grants)
-				if target != nil {
-					bindings[path] = target
+				if previous := keep[path]; previous != nil {
+					target, backupErr = previous.ReopenAfterProbeError(volumes, uuid, p.Folder)
 				}
+				if backupErr == nil {
+					target, backupErr = s.openBackupTarget(ctx, cfg, disk, volumes, edit.TimeMachine, uuid == migrating, grants)
+				}
+			}
+			if target != nil {
+				bindings[path] = target
 			}
 		}
 		if err := errors.Join(ordinaryErr, backupErr); err != nil {
@@ -573,7 +583,7 @@ func (s *Server) applyLocalDisks(ctx context.Context, changes []localDiskEdit) (
 		volumes = []timemachine.Volume{}
 	}
 	grants := map[string]backupAccess{}
-	bindings, statuses, err := s.openDiskBindings(ctx, &next, volumes, edits, changeOwner, grants)
+	bindings, statuses, err := s.openDiskBindings(ctx, &next, volumes, edits, changeOwner, grants, nil)
 	if err != nil {
 		bindings.close(true)
 		return err

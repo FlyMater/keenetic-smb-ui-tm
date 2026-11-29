@@ -261,7 +261,7 @@ func (s *Server) applySMBSettings(ctx context.Context, old, next *config.Config,
 		bindings = nil
 	} else if !paused && !wasRunning && hasDiskSelection(next) {
 		var err error
-		bindings, statuses, err = s.openDiskBindings(ctx, next, nil, nil, "", nil)
+		bindings, statuses, err = s.openDiskBindings(ctx, next, nil, nil, "", nil, nil)
 		if err != nil {
 			bindings.close(false)
 			return err

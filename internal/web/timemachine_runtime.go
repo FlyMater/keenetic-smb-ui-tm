@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -321,23 +322,78 @@ func (s *Server) reconcileTimeMachine(ctx context.Context, force, syncUsers bool
 	cfg := s.cfg.Snapshot()
 	var next diskBindings
 	var statuses map[string]string
+	var scanErr error
 	if cfg.SMB.Enabled && !s.tm.paused && hasDiskSelection(&cfg) {
-		next, statuses, _ = s.openDiskBindings(ctx, &cfg, nil, nil, "", nil)
+		var keep diskBindings
+		if !force {
+			keep = s.tm.bindings
+		}
+		next, statuses, scanErr = s.openDiskBindings(ctx, &cfg, nil, nil, "", nil, keep)
+	}
+	return s.applyDiskScan(ctx, &cfg, next, statuses, scanErr, force, syncUsers, s.smb.Running())
+}
+
+func (s *Server) applyDiskScan(ctx context.Context, cfg *config.Config, next diskBindings, statuses map[string]string,
+	scanErr error, force, syncUsers, running bool) error {
+	if !force {
+		scanErr = errors.Join(scanErr, ctx.Err())
+		if scanErr != nil {
+			next.close(false)
+			if message := scanErr.Error(); s.tm.inventoryError != message {
+				log.Printf("USB disk inventory failed; keeping current Samba configuration: %s", message)
+				s.tm.inventoryError = message
+			}
+			return nil
+		}
+		if s.tm.inventoryError != "" {
+			log.Print("USB disk inventory recovered")
+			s.tm.inventoryError = ""
+		}
+		for uuid, message := range statuses {
+			if s.tm.diskErrors[uuid] != message {
+				log.Printf("USB disk %s: %s", uuid, message)
+			}
+		}
+		for uuid := range s.tm.diskErrors {
+			if statuses[uuid] == "" {
+				log.Printf("USB disk %s: check recovered", uuid)
+			}
+		}
 	}
 	s.tm.diskErrors = statuses
-	if !force && next.same(s.tm.bindings) && s.smb.Running() {
+	if !force && next.same(s.tm.bindings) && running {
 		next.close(false)
 		s.updateBonjour(ctx)
+		if len(statuses) != 0 {
+			return nil
+		}
 		return s.migrateUSBDirectories(ctx)
 	}
 	previous := s.tm.bindings
 	if cfg.SMB.Enabled && !s.tm.paused {
-		if err := s.smb.CheckConflicts(ctx, &cfg, tmEnabled(&cfg)); err != nil {
+		if err := s.smb.CheckConflicts(ctx, cfg, tmEnabled(cfg)); err != nil {
 			next.close(false)
 			return err
 		}
 	}
-	if err := s.smb.StopInstalled(&cfg); err != nil {
+	if !force {
+		if !running {
+			log.Print("USB disk check: starting Samba because smbd is not running")
+		}
+		for path, target := range previous {
+			if change := next[path]; change == nil {
+				log.Printf("USB disk check: reconfiguring Samba to withdraw %s", path)
+			} else if target.MountID != change.MountID || target.Inode != change.Inode {
+				log.Printf("USB disk check: reconfiguring Samba because the target changed for %s", path)
+			}
+		}
+		for path := range next {
+			if previous[path] == nil {
+				log.Printf("USB disk check: reconfiguring Samba to publish %s", path)
+			}
+		}
+	}
+	if err := s.smb.StopInstalled(cfg); err != nil {
 		next.close(false)
 		return err
 	}
@@ -346,26 +402,29 @@ func (s *Server) reconcileTimeMachine(ctx context.Context, force, syncUsers bool
 		next.close(false)
 		return err
 	}
-	if err := s.switchBindings(&cfg, next); err != nil {
+	if err := s.switchBindings(cfg, next); err != nil {
 		next.close(false)
 		// A disconnected disk must never be reattached from an old descriptor.
-		if detachErr := s.stopDiskBindings(&cfg); detachErr != nil {
+		if detachErr := s.stopDiskBindings(cfg); detachErr != nil {
 			return errors.Join(err, detachErr)
 		}
-		return errors.Join(err, s.installation(ctx, &cfg, nil, syncUsers))
+		return errors.Join(err, s.installation(ctx, cfg, nil, syncUsers))
 	}
 	previous.close(false)
 	s.tm.bindings = next
-	if err := s.installation(ctx, &cfg, next, syncUsers); err != nil {
-		if stopErr := s.smb.StopInstalled(&cfg); stopErr != nil {
+	if err := s.installation(ctx, cfg, next, syncUsers); err != nil {
+		if stopErr := s.smb.StopInstalled(cfg); stopErr != nil {
 			return errors.Join(err, stopErr)
 		}
-		if detachErr := s.stopDiskBindings(&cfg); detachErr != nil {
+		if detachErr := s.stopDiskBindings(cfg); detachErr != nil {
 			return errors.Join(err, detachErr)
 		}
-		return errors.Join(err, s.installation(ctx, &cfg, nil, false))
+		return errors.Join(err, s.installation(ctx, cfg, nil, false))
 	}
 	s.updateBonjour(ctx)
+	if !force && len(statuses) != 0 {
+		return nil
+	}
 	return s.migrateUSBDirectories(ctx)
 }
 

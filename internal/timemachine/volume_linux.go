@@ -140,15 +140,27 @@ func volumes(ctx context.Context, mounts []mount, entwarePath string, serviceMou
 		sources = append(sources, m)
 	}
 	return inventory(sources, entware, "", mountDevice, func(m mount) Volume {
-		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		out, _ := exec.CommandContext(probe, "blkid", "-c", "/dev/null", "-s", "UUID", "-s", "LABEL", "-o", "export", m.source).Output()
-		var v Volume
-		if device := mountBlock(m); device != "" {
-			if path, err := filepath.EvalSymlinks(filepath.Join("/sys/dev/block", device)); err == nil {
-				v.Device = filepath.Base(path)
-			}
+		return probeVolume(ctx, m)
+	}), ctx.Err()
+}
+
+func probeVolume(ctx context.Context, m mount) Volume {
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	out, err := exec.CommandContext(probe, "blkid", "-c", "/dev/null", "-s", "UUID", "-s", "LABEL", "-o", "export", m.source).Output()
+	if probe.Err() != nil {
+		err = probe.Err()
+	}
+	cancel()
+	v := Volume{block: mountBlock(m)}
+	if err != nil {
+		v.probeErr = fmt.Errorf("read USB volume UUID from %s: %w", m.source, err)
+	}
+	if v.block != "" {
+		if path, err := filepath.EvalSymlinks(filepath.Join("/sys/dev/block", v.block)); err == nil {
+			v.Device = filepath.Base(path)
 		}
+	}
+	if v.probeErr == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			key, value, _ := strings.Cut(line, "=")
 			switch key {
@@ -158,14 +170,14 @@ func volumes(ctx context.Context, mounts []mount, entwarePath string, serviceMou
 				v.Label = decodeBlockLabel(value)
 			}
 		}
-		var st syscall.Statfs_t
-		if err := syscall.Statfs(m.path, &st); err == nil {
-			v.Total, v.Free = uint64(st.Blocks)*uint64(st.Bsize), uint64(st.Bavail)*uint64(st.Bsize)
-		} else {
-			v.Reason = "USB volume capacity is unavailable"
-		}
-		return v
-	}), ctx.Err()
+	}
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(m.path, &st); err == nil {
+		v.Total, v.Free = uint64(st.Blocks)*uint64(st.Bsize), uint64(st.Bavail)*uint64(st.Bsize)
+	} else if v.UUID != "" {
+		v.probeErr = fmt.Errorf("read USB volume capacity at %s: %w", m.path, err)
+	}
+	return v
 }
 
 func Volumes(ctx context.Context, serviceMounts ...string) ([]Volume, error) {
@@ -253,6 +265,7 @@ func resolvePath(path string) (string, error) {
 
 type Target struct {
 	file          *os.File
+	volume        Volume
 	createdParent *os.File
 	createdName   string
 	MountID       string
@@ -399,11 +412,41 @@ func OpenTarget(volume Volume, folder string, create *Identity) (*Target, error)
 	if err := syscall.Fstat(fd, &stat); err != nil {
 		return nil, err
 	}
-	t := &Target{file: os.NewFile(uintptr(fd), "USB backup folder"), createdParent: createdParent,
+	t := &Target{file: os.NewFile(uintptr(fd), "USB backup folder"), volume: volume, createdParent: createdParent,
 		createdName: createdName, MountID: volume.mount.id, Inode: uint64(stat.Ino)}
 	fd = -1
 	createdParent = nil
 	return t, nil
+}
+
+// ReopenAfterProbeError revalidates an existing target against the current USB inventory.
+// A successful return with an error preserves the target and reports the degraded probe.
+func (t *Target) ReopenAfterProbeError(volumes []Volume, uuid, folder string) (*Target, error) {
+	if !strings.EqualFold(t.volume.UUID, uuid) || uuid == "" {
+		return nil, nil
+	}
+	for _, volume := range volumes {
+		if volume.mount != t.volume.mount || volume.block == "" || volume.block != t.volume.block || volume.probeErr == nil ||
+			volume.UUID != "" && !strings.EqualFold(volume.UUID, uuid) {
+			continue
+		}
+		for _, other := range volumes {
+			if other.mount != volume.mount && strings.EqualFold(other.UUID, uuid) {
+				return nil, fmt.Errorf("USB volume UUID is ambiguous while checking %s: %w", volume.MountPoint, volume.probeErr)
+			}
+		}
+		target, err := OpenTarget(volume, folder, nil)
+		if err != nil {
+			return nil, errors.Join(volume.probeErr, err)
+		}
+		if target.MountID != t.MountID || target.Inode != t.Inode {
+			_ = target.Close()
+			return nil, fmt.Errorf("USB target changed while checking %s: %w", volume.MountPoint, volume.probeErr)
+		}
+		target.volume.UUID = t.volume.UUID
+		return target, volume.probeErr
+	}
+	return nil, nil
 }
 
 func (t *Target) Folders() ([]string, error) {

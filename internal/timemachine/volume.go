@@ -31,6 +31,8 @@ type Volume struct {
 	ReadOnly   bool   `json:"readonly,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 	mount      mount
+	block      string
+	probeErr   error
 }
 
 type mount struct {
@@ -140,6 +142,8 @@ func inventory(mounts []mount, entware blockDevice, serviceMount string, block f
 		v := metadata(m)
 		v.MountPoint, v.Filesystem, v.mount, v.ReadOnly = m.path, m.filesystem, m, m.readOnly
 		switch {
+		case v.probeErr != nil:
+			v.Reason = v.probeErr.Error()
 		case v.UUID == "":
 			v.Reason = "USB volume has no readable UUID"
 		case m.readOnly:

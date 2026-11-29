@@ -22,6 +22,9 @@ type Target struct {
 func Volumes(context.Context, ...string) ([]Volume, error)  { return nil, errPlatform }
 func ValidateAggregate(string, ...string) error             { return errPlatform }
 func OpenTarget(Volume, string, *Identity) (*Target, error) { return nil, errPlatform }
+func (*Target) ReopenAfterProbeError([]Volume, string, string) (*Target, error) {
+	return nil, errPlatform
+}
 func (*Target) Close() error                                { return nil }
 func (*Target) KeepCreatedFolder()                          {}
 func (*Target) RemoveCreatedFolder() error                  { return nil }
