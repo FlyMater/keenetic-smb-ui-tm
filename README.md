@@ -49,7 +49,7 @@ architecture suffix from your chosen filename.
 
 ```sh
 opkg update
-opkg install samba4-server samba4-client blkid curl
+opkg install samba4-server samba4-client samba4-utils blkid curl
 VERSION=1.9.1
 ARCH=aarch64-3.10
 PACKAGE="keenetic-smb-ui_${VERSION}_${ARCH}.ipk"
@@ -88,7 +88,7 @@ The panel serves its embedded UI assets over the local network.
 
 | Section | What it does |
 |---|---|
-| **Overview** | SMB status and share path, sessions, traffic, disk usage, router uptime, memory, load averages, and load/traffic charts |
+| **Overview** | SMB status and share path, sessions, traffic, disk usage, temperature and SMART health, router uptime, memory, load averages, and load/traffic charts |
 | **SMB server** | IP, bridge, workgroup, server name, share name/path, ports, protocols, guest, read-only, `force user`, extra `smb.conf` lines, start/stop/restart, config preview, USB disk selection and Time Machine targets |
 | **Disks** | add or edit remote shares, enable them, set read-only mode, and check mount status |
 | **Users** | SMB accounts, per-user password and read-only, one-click import from NDMS |
@@ -101,6 +101,10 @@ The panel serves its embedded UI assets over the local network.
   were and links can be shared. Existing `#stats` links open Overview.
 - **Auto-refresh switch**: turn the 5-second polling on or off; the choice is stored in
   the browser.
+- **SMART**: the package installs `smartmontools` and its USB adapter database
+  to read local disk temperature and health. A dash marks unavailable readings
+  and network shares. In **SMB server → USB disks**, click **Check** on a physical
+  disk to read its SMART data before mounting it. A manual check may wake the disk.
 - **Languages**: the UI ships Russian and English. Dictionaries are plain JSON files
   in `/opt/etc/keenetic-smb-ui/locales/` (`ru.json`, `en.json`); drop your own
   `xx.json` with a `_label` key and it appears in the switcher. Missing keys fall back

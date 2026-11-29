@@ -41,6 +41,7 @@ type Server struct {
 	smb                 *samba.Manager
 	shares              *shares.Manager
 	stats               *stats.Collector
+	smart               smartMonitor
 	sessions            *sessions
 	http                *http.Server
 	ctx                 context.Context
@@ -89,6 +90,7 @@ func New(cfg *config.Config) (*Server, error) {
 	mux.HandleFunc("/api/logs", s.auth(s.handleLogs))
 	mux.HandleFunc("/api/update", s.auth(s.handleUpdate))
 	mux.HandleFunc("/api/local-disks", s.auth(s.handleLocalDisks))
+	mux.HandleFunc("/api/local-disks/smart", s.localDiskSMART(timemachine.USBDeviceForSMART, readSMART))
 	mux.HandleFunc("/api/local-disks/forget", s.auth(s.handleForgetLocalDisk))
 	mux.HandleFunc("/api/local-disks/format", s.auth(s.handleDiskFormat))
 	mux.HandleFunc("/api/local-disks/format/status", s.handleDiskFormatStatus)
@@ -247,7 +249,19 @@ func (s *Server) requireAuthentication(w http.ResponseWriter, r *http.Request) b
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	root := filepath.Clean(s.shares.Root())
 	remotes := s.shares.Statuses()
-	snap := s.stats.Sample(s.overviewDiskPaths(root, remotes))
+	sessions, sessionsAvailable := s.smb.SessionCount(r.Context())
+	snap := s.stats.Sample(s.overviewDiskPaths(root, remotes), sessions, sessionsAvailable)
+	remotePaths := make(map[string]bool, len(remotes))
+	for _, remote := range remotes {
+		remotePaths[remote.Target] = true
+	}
+	var localPaths []string
+	for _, disk := range snap.Disks {
+		if !remotePaths[disk.Path] {
+			localPaths = append(localPaths, disk.Path)
+		}
+	}
+	s.smart.fill(s.ctx, snap.Disks, timemachine.SMARTDevices(localPaths, root), readSMART)
 	writeJSON(w, map[string]any{
 		"service": s.smb.Status(),
 		"smb_ip":  s.cfg.SMB.ListenIP,

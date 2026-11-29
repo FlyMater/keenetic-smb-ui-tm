@@ -18,6 +18,7 @@ type USBDevice struct {
 type USBDisk struct {
 	USBDevice
 	Partitions []USBDevice `json:"partitions"`
+	SMART      SMARTDevice `json:"-"`
 }
 
 type DiskFormat struct {

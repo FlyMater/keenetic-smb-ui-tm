@@ -8,7 +8,12 @@ $Arches = @(
   'mipselsf-k3.4',
   'mipssf-k3.4'
 )
-$OutDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist/feed'
+$root = Split-Path -Parent $PSScriptRoot
+$control = Get-Content (Join-Path $root 'packaging/control')
+$appDepends = ($control | Where-Object { $_ -match '^Depends:' }) -replace '^Depends:\s*', ''
+if (-not $appDepends) { throw 'Depends missing in packaging/control' }
+$roots = $appDepends -split ',\s*' | Where-Object { $_ -ne 'libc' }
+$OutDir = Join-Path $root 'dist/feed'
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 $report = @()
@@ -39,7 +44,6 @@ function Parse-Index([string]$arch) {
 
 foreach ($arch in $Arches) {
   $pkgs = Parse-Index $arch
-  $roots = @('samba4-server', 'samba4-client')
   $need = New-Object System.Collections.Generic.HashSet[string]
   $stack = New-Object System.Collections.Generic.Stack[string]
   foreach ($r in $roots) {

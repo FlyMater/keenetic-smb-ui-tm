@@ -3,6 +3,9 @@
 const tmEndpoint = '/api/time-machine';
 const diskEndpoint = '/api/local-disks';
 const diskDrafts = new Map();
+const diskSMARTChecks = new Set();
+const diskSMARTRows = new Map();
+let diskSMARTRevision = 0;
 let diskState;
 let diskLoading = false;
 let diskForgetting = false;
@@ -227,11 +230,65 @@ function renderVolumeRow(rows, target, grouped, saved) {
     details.append(forget);
   }
   diskCell(row, details);
+  diskCell(row, '—');
+}
+
+async function checkDiskSMART(disk) {
+  const id = disk.smart_id;
+  if (diskSMARTChecks.has(id)) return;
+  diskSMARTChecks.add(id);
+  diskSMARTRows.get(id)?.();
+  let reading, errorMessage;
+  try {
+    const query = new URLSearchParams({ disk: disk.name, id });
+    reading = await api(diskEndpoint + '/smart?' + query);
+  } catch (error) {
+    reading = {};
+    errorMessage = error.message;
+  } finally {
+    diskSMARTChecks.delete(id);
+  }
+  const current = diskState.format_inventory?.disks?.find((item) => item.smart_id === id);
+  if (!current) return;
+  current.manualSMART = { reading, errorMessage, revision: ++diskSMARTRevision };
+  diskSMARTRows.get(id)?.();
+}
+
+function renderDiskSMART(row, disk) {
+  if (!disk.smart_id) {
+    diskCell(row, '—');
+    return;
+  }
+  const cell = row.insertCell();
+  const result = document.createElement('div');
+  result.className = 'usb-smart-reading';
+  result.setAttribute('aria-live', 'polite');
+  const button = document.createElement('button');
+  button.className = 'btn usb-action';
+  button.type = 'button';
+  button.onclick = () => checkDiskSMART(disk);
+  const error = document.createElement('div');
+  error.className = 'hint usb-smart-error';
+  error.setAttribute('role', 'status');
+  cell.append(result, button, error);
+
+  const update = () => {
+    const checking = diskSMARTChecks.has(disk.smart_id);
+    const reading = disk.manualSMART?.reading || disk;
+    button.disabled = checking;
+    button.textContent = checking ? 'Проверяю…' : 'Проверить';
+    result.replaceChildren(smartTemperature(reading), ' ', smartHealthBadge(reading));
+    error.textContent = checking ? '' : disk.manualSMART?.errorMessage || '';
+    applyI18n(cell);
+  };
+  diskSMARTRows.set(disk.smart_id, update);
+  update();
 }
 
 function renderLocalDisks() {
   const rows = $('local-disk-rows');
   rows.replaceChildren();
+  diskSMARTRows.clear();
   const volumes = diskState.volumes || [];
   const grouped = new Set();
   const connected = new Set(volumes.map((volume) => volume.uuid.toLowerCase()).filter(Boolean));
@@ -255,6 +312,7 @@ function renderLocalDisks() {
     diskCell(row, timeMachineChoice(target, !blocked && (canKeepVolume(target) || canFormatTarget(target))));
     diskCell(row, blocked ? t('Сначала отключите Time Machine для разделов диска.') :
       partitions.length ? t('Разделов на диске') + ' — ' + partitions.length : t('Без разделов'));
+    renderDiskSMART(row, disk);
     for (const device of devices) {
       const volume = mountForDevice(device, volumes);
       if (volume) grouped.add(volume);
@@ -267,14 +325,14 @@ function renderLocalDisks() {
   const unavailable = (diskState.disks || []).filter((disk) => !connected.has(disk.uuid.toLowerCase()));
   if (unavailable.length) {
     const heading = rows.insertRow().insertCell();
-    heading.colSpan = 6;
+    heading.colSpan = 7;
     heading.className = 'usb-unavailable';
     heading.textContent = t('Недоступные сохранённые ресурсы');
     for (const saved of unavailable) renderVolumeRow(rows, backupTarget(undefined, saved), false, saved);
   }
   if (!rows.children.length) {
     const cell = rows.insertRow().insertCell();
-    cell.colSpan = 6;
+    cell.colSpan = 7;
     cell.textContent = t('USB-диски не найдены');
   }
   $('disk-refresh').disabled = !!backupSetup || diskLoading;
@@ -385,12 +443,22 @@ function closeBackupSetup() {
 async function loadLocalDisks(force = false) {
   if (diskLoading || diskForgetting || backupSetup || !force && diskDrafts.size) return;
   diskLoading = true;
+  const smartRevision = diskSMARTRevision;
   $('disk-refresh').disabled = true;
   try {
     const incoming = await api(diskEndpoint);
     if (backupSetup) return;
     if (!incoming.legacy && Array.from(diskDrafts.values()).some((disk) => disk.time_machine?.migration)) {
       incoming.legacy = diskState.legacy;
+    }
+    if (diskSMARTRevision !== smartRevision) {
+      const recentChecks = new Map((diskState.format_inventory?.disks || [])
+        .filter((disk) => disk.manualSMART?.revision > smartRevision)
+        .map((disk) => [disk.smart_id, disk.manualSMART]));
+      for (const disk of incoming.format_inventory?.disks || []) {
+        const check = recentChecks.get(disk.smart_id);
+        if (check) disk.manualSMART = check;
+      }
     }
     diskState = incoming;
     $('disk-message').textContent = t(diskState.inventory_error || '');

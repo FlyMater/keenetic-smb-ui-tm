@@ -25,6 +25,7 @@ type usbBlock struct {
 type usbDisk struct {
 	usbBlock
 	partitions []usbBlock
+	smart      SMARTDevice
 }
 
 type formatSpec struct {
@@ -153,7 +154,8 @@ func scanUSB(ctx context.Context, blkid string) ([]usbDisk, error) {
 		if !dev.usb || dev.name != path || dev.composite {
 			continue
 		}
-		disk := usbDisk{usbBlock: loadUSBBlock(ctx, path, blkid)}
+		smart := smartDevice(filepath.Join("/dev", item.Name()))
+		disk := usbDisk{usbBlock: loadUSBBlock(ctx, path, blkid), smart: smart}
 		children, err := os.ReadDir(path)
 		if err != nil {
 			return nil, err
@@ -189,6 +191,7 @@ func (USBFormatter) Inventory(ctx context.Context) (FormatInventory, error) {
 		if disk.sysfs == entware.name {
 			result.ExcludedDisks = append(result.ExcludedDisks, entry)
 		} else {
+			entry.SMART = disk.smart
 			result.Disks = append(result.Disks, entry)
 		}
 	}

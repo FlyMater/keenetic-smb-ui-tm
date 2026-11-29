@@ -73,7 +73,13 @@
       <article class="card overview-disks">
         <h3 id="ov-disks-title">Диски в шаре</h3>
         <div class="tablewrap" tabindex="0" role="region" aria-labelledby="ov-disks-title">
-          <table class="tbl"><thead><tr><th>Точка</th><th>Использовано</th><th>Свободно</th><th>Всего</th></tr></thead><tbody id="ov-disks"></tbody></table>
+          <table class="tbl">
+            <thead><tr>
+              <th scope="col">Точка</th><th scope="col">Использовано</th><th scope="col">Свободно</th>
+              <th scope="col">Всего</th><th scope="col">Температура</th><th scope="col">SMART</th>
+            </tr></thead>
+            <tbody id="ov-disks"></tbody>
+          </table>
         </div>
       </article>
     </section>
@@ -139,8 +145,8 @@
         <div id="disk-controls">
           <div class="tablewrap">
             <table class="tbl usb-table">
-              <colgroup><col class="usb-volume-col"><col class="usb-space-col"><col class="usb-filesystem-col"><col class="usb-smb-col"><col class="usb-backup-col"><col></colgroup>
-              <thead><tr><th scope="col">Диск и раздел</th><th scope="col">Свободно / всего</th><th scope="col">Файловая система</th><th scope="col">SMB</th><th scope="col">Time Machine</th><th scope="col">Состояние</th></tr></thead>
+              <colgroup><col class="usb-volume-col"><col class="usb-space-col"><col class="usb-filesystem-col"><col class="usb-smb-col"><col class="usb-backup-col"><col><col class="usb-smart-col"></colgroup>
+              <thead><tr><th scope="col">Диск и раздел</th><th scope="col">Свободно / всего</th><th scope="col">Файловая система</th><th scope="col">SMB</th><th scope="col">Time Machine</th><th scope="col">Состояние</th><th scope="col">SMART</th></tr></thead>
               <tbody id="local-disk-rows"></tbody>
             </table>
           </div>

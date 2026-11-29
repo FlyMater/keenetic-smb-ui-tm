@@ -6,6 +6,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$control = Get-Content (Join-Path $root 'packaging/control')
+$appDepends = ($control | Where-Object { $_ -match '^Depends:' }) -replace '^Depends:\s*', ''
+if (-not $appDepends) { throw 'Depends missing in packaging/control' }
 $dist = Join-Path $root 'dist'
 $feedSrc = Join-Path $dist 'feed'
 $rel = Join-Path $feedSrc 'release'
@@ -65,7 +68,7 @@ foreach ($a in $appArches) {
   $stanza = Stanza @(
     "Package: keenetic-smb-ui",
     "Version: $Version",
-    "Depends: libc, samba4-server, samba4-client",
+    "Depends: $appDepends",
     "Architecture: $a",
     "Filename: $file",
     "Installed-Size: $(([math]::Round((Get-Item $full).Length / 1024)))",
