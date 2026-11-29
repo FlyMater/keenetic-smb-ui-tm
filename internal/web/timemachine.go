@@ -21,15 +21,16 @@ import (
 )
 
 type timeMachineRuntime struct {
-	bindings      diskBindings
-	mounts        []string
-	diskErrors    map[string]string
-	bonjour       timemachine.Bonjour
-	bonjourError  string
-	advertised    bool
-	paused        bool
-	applyError    string
-	recoveryError string
+	bindings       diskBindings
+	mounts         []string
+	diskErrors     map[string]string
+	inventoryError string
+	bonjour        timemachine.Bonjour
+	bonjourError   string
+	advertised     bool
+	paused         bool
+	applyError     string
+	recoveryError  string
 }
 
 type timeMachineRequest struct {
