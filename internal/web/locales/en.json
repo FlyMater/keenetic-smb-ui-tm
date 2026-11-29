@@ -54,6 +54,7 @@
   "Свободно": "Free",
   "Всего": "Total",
   "Температура": "Temperature",
+  "Температура процессора": "CPU temperature",
   "В норме": "Healthy",
   "Внимание": "Warning",
   "Критично": "Critical",

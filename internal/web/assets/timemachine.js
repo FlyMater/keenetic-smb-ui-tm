@@ -277,7 +277,7 @@ function renderDiskSMART(row, disk) {
     const reading = disk.manualSMART?.reading || disk;
     button.disabled = checking;
     button.textContent = checking ? 'Проверяю…' : 'Проверить';
-    result.replaceChildren(smartTemperature(reading), ' ', smartHealthBadge(reading));
+    result.replaceChildren(formatTemperature(reading.temperature_c), ' ', smartHealthBadge(reading));
     error.textContent = checking ? '' : disk.manualSMART?.errorMessage || '';
     applyI18n(cell);
   };
