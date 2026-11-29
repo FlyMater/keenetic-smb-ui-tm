@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/banner.svg?v=2" alt="Keenetic SMB UI" width="100%"/>
+<img src="assets/banner.ru.svg" alt="Keenetic SMB UI-TM" width="100%"/>
 
 <br/>
 
@@ -127,20 +127,19 @@ make ipk ARCH=arm64 VERSION=1.9.1
 
 ## Скриншоты
 
-Скриншоты с Keenetic Ultra (aarch64, Entware) сделаны до появления таблицы
-USB-дисков и Time Machine в разделе **SMB-сервер**.
+На скриншотах веб-панели использованы демонстрационные данные.
 
 | Обзор | Общие диски |
 |---|---|
-| <img src="docs/screenshots/02-overview.png" width="440" alt="Обзор"> | <img src="docs/screenshots/04-disks.png" width="440" alt="Общие диски"> |
+| <img src="docs/screenshots/02-overview.png" width="440" alt="Обзор с SMB-сессиями, статистикой и состоянием SMART"> | <img src="docs/screenshots/04-disks.png" width="440" alt="Сетевые диски и состояние подключения"> |
 
-| SMB-сервер | Файлы и папки |
+| SMB-сервер | Доступ к папкам |
 |---|---|
-| <img src="docs/screenshots/03-smb-server.png" width="440" alt="SMB-сервер"> | <img src="docs/screenshots/06-files-and-folders.png" width="440" alt="Файлы и папки"> |
+| <img src="docs/screenshots/03-smb-server.png" width="440" alt="Настройки SMB-сервера и таблица USB-дисков"> | <img src="docs/screenshots/06-files-and-folders.png" width="440" alt="Дерево папок и права доступа пользователей"> |
 
-| Пользователи | Статистика |
+| Пользователи | Time Machine |
 |---|---|
-| <img src="docs/screenshots/05-users.png" width="440" alt="Пользователи"> | <img src="docs/screenshots/07-statistics.png" width="440" alt="Статистика"> |
+| <img src="docs/screenshots/05-users.png" width="440" alt="Пользователи SMB и режим доступа только для чтения"> | <img src="docs/screenshots/07-time-machine.png" width="440" alt="Настройки папки, пользователя и лимита резервных копий Time Machine"> |
 
 | Настройки (ссылки, язык, автообновление) | Вход |
 |---|---|

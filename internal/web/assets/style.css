@@ -16,7 +16,7 @@ body{background:var(--bg);color:var(--text);font:14px/1.45 "Inter",system-ui,-ap
 .shell{display:grid;grid-template-columns:236px 1fr;min-height:100vh}
 .side{background:linear-gradient(180deg,#101823,#0c121b);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:18px 14px}
 .brand{display:flex;gap:10px;align-items:center;margin-bottom:22px}
-.brand .logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,var(--accent),#7b5cff);display:grid;place-items:center;font-size:16px}
+.brand .logo{display:block;flex:none}
 .brand b{display:block;font-size:14px}
 .brand small{color:var(--muted);font-size:11px}
 nav{display:flex;flex-direction:column;gap:4px}
