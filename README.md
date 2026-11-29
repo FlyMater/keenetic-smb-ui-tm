@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/banner.svg?v=2" alt="Keenetic SMB UI" width="100%"/>
+<img src="assets/banner.svg?v=3" alt="Keenetic SMB UI-TM" width="100%"/>
 
 <br/>
 
@@ -120,20 +120,19 @@ the listening address, restart the panel service with
 
 ## Screenshots
 
-These screenshots from a Keenetic Ultra (aarch64, Entware) predate the USB disk
-and Time Machine table in **SMB server**.
+The web panel is shown in Russian with demo data.
 
 | Overview | Disks |
 |---|---|
-| <img src="docs/screenshots/02-overview.png" width="440" alt="Overview"> | <img src="docs/screenshots/04-disks.png" width="440" alt="Disks"> |
+| <img src="docs/screenshots/02-overview.png" width="440" alt="Overview with SMB sessions, statistics, and SMART status"> | <img src="docs/screenshots/04-disks.png" width="440" alt="Remote disks and their mount status"> |
 
-| SMB server | Files and folders |
+| SMB server | Folder permissions |
 |---|---|
-| <img src="docs/screenshots/03-smb-server.png" width="440" alt="SMB server settings"> | <img src="docs/screenshots/06-files-and-folders.png" width="440" alt="Files and folders"> |
+| <img src="docs/screenshots/03-smb-server.png" width="440" alt="SMB server settings and USB disk table"> | <img src="docs/screenshots/06-files-and-folders.png" width="440" alt="Folder tree and per-user permissions"> |
 
-| Users | Statistics |
+| Users | Time Machine |
 |---|---|
-| <img src="docs/screenshots/05-users.png" width="440" alt="Users"> | <img src="docs/screenshots/07-statistics.png" width="440" alt="Statistics"> |
+| <img src="docs/screenshots/05-users.png" width="440" alt="SMB users and read-only access settings"> | <img src="docs/screenshots/07-time-machine.png" width="440" alt="Time Machine backup folder, user, and quota settings"> |
 
 | Settings (links, language, auto-refresh) | Login |
 |---|---|

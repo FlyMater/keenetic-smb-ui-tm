@@ -162,7 +162,6 @@ function applyI18n(root) {
       n.nodeValue = orig;
     }
   }
-  if (dict['Keenetic SMB · панель']) document.title = dict['Keenetic SMB · панель'];
   scope.querySelectorAll('[title],[placeholder],[aria-label]').forEach((el) => {
     let saved = i18nAttrOrig.get(el);
     if (!saved) { saved = {}; i18nAttrOrig.set(el, saved); }
