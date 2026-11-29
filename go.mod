@@ -2,6 +2,8 @@ module github.com/FlyMater/keenetic-smb-ui-tm
 
 go 1.23
 
+replace github.com/brutella/dnssd => ./third_party/dnssd
+
 require (
 	github.com/brutella/dnssd v1.2.14
 	github.com/godbus/dbus/v5 v5.1.0

@@ -38,6 +38,7 @@ vet:
 
 test:
 	$(GO) test -timeout 20m ./...
+	$(GO) test -timeout 20m -run '^TestInterfaceSnapshot' github.com/brutella/dnssd
 
 build:
 	mkdir -p $(OUT)

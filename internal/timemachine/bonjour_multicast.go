@@ -48,7 +48,7 @@ func startMulticastBonjour(a Announcement, iface *net.Interface) (*multicastBonj
 	if err != nil {
 		return nil, err
 	}
-	responder, err := dnssd.NewResponder()
+	responder, err := dnssd.NewResponderWithInterfaceSnapshot(iface.Name)
 	if err != nil {
 		return nil, fmt.Errorf("Time Machine mDNS unavailable: %w", err)
 	}
