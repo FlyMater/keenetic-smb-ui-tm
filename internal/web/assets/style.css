@@ -81,7 +81,7 @@ h1{text-wrap:balance}
   #view-overview .cards,#view-overview .card.wide{margin-bottom:0}
   #view-overview .cards,#view-overview .cols{gap:10px}
   #view-overview .overview-smb{grid-template-columns:repeat(4,minmax(0,1fr))}
-  #view-overview .overview-system{grid-template-columns:repeat(3,minmax(0,1fr))}
+  #view-overview .overview-system{grid-template-columns:repeat(4,minmax(0,1fr))}
   #view-overview .big{font-size:20px}
   #view-overview .hint,#view-overview .overview-system .bar{margin-top:4px}
   #view-overview .chart{height:clamp(96px,15dvh,128px)}

@@ -1,5 +1,5 @@
-// Package stats samples router health: load, memory, network, disk usage and
-// Samba session counters. Everything is stdlib-only so the binary stays small.
+// Package stats samples router health: load, CPU temperature, memory, network,
+// disk usage and Samba session counters.
 package stats
 
 import (
@@ -39,6 +39,7 @@ type Disk struct {
 type Snapshot struct {
 	UptimeSec         int64      `json:"uptime_sec"`
 	Load              [3]float64 `json:"load"`
+	CPUTemperatureC   *int       `json:"cpu_temperature_c,omitempty"`
 	MemTotal          uint64     `json:"mem_total"`
 	MemFree           uint64     `json:"mem_free"`
 	MemUsedPC         float64    `json:"mem_used_pc"`
@@ -77,6 +78,7 @@ func (c *Collector) Sample(diskPaths []string, sessions int, sessionsAvailable b
 	snap := Snapshot{}
 	snap.UptimeSec = readUptime()
 	snap.Load = readLoad()
+	snap.CPUTemperatureC = readCPUTemperature("/sys/class/thermal")
 	snap.MemTotal, snap.MemFree = readMem()
 	if snap.MemTotal > 0 {
 		snap.MemUsedPC = round2(float64(snap.MemTotal-snap.MemFree) / float64(snap.MemTotal) * 100)

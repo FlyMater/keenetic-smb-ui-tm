@@ -283,8 +283,8 @@ const smartReasons = new Map([
   ['uncorrectable_sectors', 'Обнаружены неисправимые секторы'],
 ]);
 
-function smartTemperature(disk) {
-  return Number.isFinite(disk.temperature_c) ? `${disk.temperature_c} °C` : '—';
+function formatTemperature(celsius) {
+  return Number.isFinite(celsius) ? `${celsius} °C` : '—';
 }
 
 function smartHealthBadge(disk) {
@@ -332,7 +332,7 @@ function renderOverviewDisks(disks, root, share) {
     used.appendChild(usage);
     row.insertCell().textContent = fmtBytes(disk.free);
     row.insertCell().textContent = fmtBytes(disk.total);
-    row.insertCell().textContent = smartTemperature(disk);
+    row.insertCell().textContent = formatTemperature(disk.temperature_c);
     row.insertCell().append(smartHealthBadge(disk));
   }
 }
@@ -365,6 +365,7 @@ async function refresh() {
     $('st-load').textContent = s.load.map((v) => v.toFixed(2)).join(' / ');
     $('st-mem').textContent = `${s.mem_used_pc.toFixed(0)}%`;
     $('st-membar').style.width = s.mem_used_pc + '%';
+    $('st-cpu-temp').textContent = formatTemperature(s.cpu_temperature_c);
 
     renderOverviewDisks(s.disks || [], st.root, st.share);
 
