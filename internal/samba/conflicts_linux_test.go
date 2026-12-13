@@ -56,6 +56,12 @@ func TestSMBConflictFindsActualSocketOwner(t *testing.T) {
 	if err := m.CheckConflicts(context.Background(), cfg, false); err == nil {
 		t.Fatal("foreign listener allowed")
 	}
+	cfg.SMB.Enabled = true
+	cfg.SMB.AutoDisableEntwareSamba = true
+	if err := m.PrepareStart(context.Background(), cfg, false); err == nil ||
+		!strings.Contains(err.Error(), "conflicts with samba.test") {
+		t.Fatalf("automatic resolution allowed a foreign listener: %v", err)
+	}
 	cfg.SMB.ListenIP = "127.0.0.2"
 	if err := m.CheckConflicts(context.Background(), cfg, false); err != nil {
 		t.Fatalf("listener on a separate address blocks SMB: %v", err)

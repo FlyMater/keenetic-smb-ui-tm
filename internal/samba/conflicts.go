@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -73,9 +74,48 @@ func (m *Manager) CheckConflicts(ctx context.Context, cfg *config.Config, timeMa
 	if err != nil {
 		return err
 	}
+	return report.conflictError(cfg.SMB.ListenIP)
+}
+
+// PrepareStart resolves conflicts only when starting the managed service.
+func (m *Manager) PrepareStart(ctx context.Context, cfg *config.Config, timeMachine bool) error {
+	endpoint, err := configuredSMBEndpoint(cfg, timeMachine)
+	if err != nil {
+		return err
+	}
+	report, err := inspectSMBConflicts(ctx, cfg, endpoint)
+	if err != nil {
+		return err
+	}
+	conflict := report.conflictError(cfg.SMB.ListenIP)
+	if conflict == nil || !cfg.SMB.Enabled || !cfg.SMB.AutoDisableEntwareSamba || cfg.Web.ReadOnly {
+		return conflict
+	}
+	if report.ID == "" {
+		if report.Reason != "" {
+			return fmt.Errorf("%w: %s", conflict, report.Reason)
+		}
+		return conflict
+	}
+	if err := resolveSMBConflicts(ctx, cfg, endpoint, report.ID); err != nil {
+		return errors.Join(conflict, err)
+	}
+	log.Printf("Disabled standalone Entware Samba to free SMB ports on %s", cfg.SMB.ListenIP)
+	return m.CheckConflicts(ctx, cfg, timeMachine)
+}
+
+func (m *Manager) ResolveConflicts(ctx context.Context, cfg *config.Config, id string) error {
+	endpoint, err := configuredSMBEndpoint(cfg, true)
+	if err != nil {
+		return err
+	}
+	return resolveSMBConflicts(ctx, cfg, endpoint, id)
+}
+
+func (report SMBConflicts) conflictError(listenIP string) error {
 	if len(report.Listeners) != 0 {
 		first := report.Listeners[0]
-		return fmt.Errorf("TCP %d on %s conflicts with %s (%s)", first.Port, cfg.SMB.ListenIP, first.Owner, first.Address)
+		return fmt.Errorf("TCP %d on %s conflicts with %s (%s)", first.Port, listenIP, first.Owner, first.Address)
 	}
 	if report.Autostart {
 		return errors.New(ErrEntwareAutostart)

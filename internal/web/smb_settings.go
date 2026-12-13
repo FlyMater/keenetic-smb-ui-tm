@@ -37,6 +37,8 @@ type smbSettings struct {
 	ShareReadOnly bool     `json:"share_readonly"`
 	ForceUser     bool     `json:"force_user"`
 	ExtraOptions  []string `json:"extra_options"`
+
+	AutoDisableEntwareSamba bool `json:"auto_disable_entware_samba"`
 }
 
 func editableSMBSettings(s config.SMB) smbSettings {
@@ -45,7 +47,7 @@ func editableSMBSettings(s config.SMB) smbSettings {
 		ServerString: s.ServerString, ShareName: s.ShareName, Ports: s.Ports,
 		MinProtocol: s.MinProtocol, MaxProtocol: s.MaxProtocol, Enabled: s.Enabled,
 		GuestOK: s.GuestOK, ShareReadOnly: s.ShareReadOnly, ForceUser: s.ForceUser,
-		ExtraOptions: slices.Clone(s.ExtraOptions),
+		ExtraOptions: slices.Clone(s.ExtraOptions), AutoDisableEntwareSamba: s.AutoDisableEntwareSamba,
 	}
 }
 
@@ -160,6 +162,7 @@ func prepareSMBSettings(old *config.Config, input smbSettings) (config.Config, *
 	s.Workgroup, s.ServerString, s.ShareName = input.Workgroup, input.ServerString, input.ShareName
 	s.MinProtocol, s.MaxProtocol = input.MinProtocol, input.MaxProtocol
 	s.Enabled, s.GuestOK, s.ShareReadOnly, s.ForceUser = input.Enabled, input.GuestOK, input.ShareReadOnly, input.ForceUser
+	s.AutoDisableEntwareSamba = input.AutoDisableEntwareSamba
 	s.ExtraOptions = slices.Clone(input.ExtraOptions)
 	return next, nil
 }
@@ -195,7 +198,18 @@ func (s *Server) handleSMBSettings(w http.ResponseWriter, r *http.Request) {
 			writeSMBSettingsError(w, http.StatusUnprocessableEntity, *detail)
 			return
 		}
-		if reflect.DeepEqual(old.SMB, next.SMB) {
+		previous := old.SMB
+		previous.AutoDisableEntwareSamba = next.SMB.AutoDisableEntwareSamba
+		if reflect.DeepEqual(previous, next.SMB) {
+			if old.SMB.AutoDisableEntwareSamba != next.SMB.AutoDisableEntwareSamba {
+				if err := s.cfg.Update(func(cfg *config.Config) error {
+					cfg.SMB.AutoDisableEntwareSamba = next.SMB.AutoDisableEntwareSamba
+					return nil
+				}); err != nil {
+					tmError(w, err, http.StatusInternalServerError)
+					return
+				}
+			}
 			s.writeSMBSettings(w)
 			return
 		}
@@ -211,7 +225,8 @@ func (s *Server) handleSMBSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 		defer cancel()
-		if next.SMB.Enabled && (old.SMB.ListenIP != next.SMB.ListenIP || old.SMB.Ports != next.SMB.Ports || old.SMB.BindDevice != next.SMB.BindDevice || !old.SMB.Enabled) {
+		if next.SMB.Enabled && !next.SMB.AutoDisableEntwareSamba &&
+			(old.SMB.ListenIP != next.SMB.ListenIP || old.SMB.Ports != next.SMB.Ports || old.SMB.BindDevice != next.SMB.BindDevice || !old.SMB.Enabled) {
 			if err := s.smb.CheckConflicts(ctx, &next, tmEnabled(&next)); err != nil {
 				writeSMBSettingsError(w, http.StatusConflict, smbSettingsError{"listen_ip", err.Error()})
 				return
@@ -238,6 +253,11 @@ func (s *Server) handleSMBSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) installSMBSettings(ctx context.Context, cfg *config.Config, bindings diskBindings) error {
+	if cfg.SMB.Enabled && !s.tm.paused && cfg.SMB.AutoDisableEntwareSamba {
+		if err := s.smb.PrepareStart(ctx, cfg, tmEnabled(cfg)); err != nil {
+			return err
+		}
+	}
 	if err := s.installation(ctx, cfg, bindings, false); err != nil {
 		return err
 	}

@@ -13,6 +13,6 @@ func inspectSMBConflicts(context.Context, *config.Config, smbEndpoint) (SMBConfl
 	return SMBConflicts{}, nil
 }
 
-func (m *Manager) ResolveConflicts(context.Context, *config.Config, string) error {
+func resolveSMBConflicts(context.Context, *config.Config, smbEndpoint, string) error {
 	return errors.New(errInspectSMB)
 }

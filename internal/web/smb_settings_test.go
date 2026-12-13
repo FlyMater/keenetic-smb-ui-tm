@@ -71,6 +71,45 @@ func TestSMBSettingsPatchRestrictions(t *testing.T) {
 	}
 }
 
+func TestSMBAutoDisableEntwareSambaPreference(t *testing.T) {
+	cfg := config.Default()
+	cfg.Paths.ConfigFile = filepath.Join(t.TempDir(), "config.json")
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	server, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.cancel()
+	for _, step := range []struct {
+		method, body string
+		want         bool
+	}{
+		{http.MethodGet, "", false},
+		{http.MethodPatch, `{"auto_disable_entware_samba":true}`, true},
+		{http.MethodPatch, `{}`, true},
+		{http.MethodPatch, `{"auto_disable_entware_samba":false}`, false},
+	} {
+		req := httptest.NewRequest(step.method, "/api/smb/settings", strings.NewReader(step.body))
+		req.SetBasicAuth(cfg.Web.User, cfg.Web.Password)
+		res := httptest.NewRecorder()
+		server.http.Handler.ServeHTTP(res, req)
+		var report struct{ Settings smbSettings }
+		if err := json.Unmarshal(res.Body.Bytes(), &report); err != nil || res.Code != http.StatusOK ||
+			report.Settings.AutoDisableEntwareSamba != step.want {
+			t.Fatalf("%s %s: %d %s", step.method, step.body, res.Code, res.Body)
+		}
+		saved, err := config.Load(cfg.Paths.ConfigFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.SMB.AutoDisableEntwareSamba != step.want {
+			t.Fatalf("saved preference = %t, want %t", saved.SMB.AutoDisableEntwareSamba, step.want)
+		}
+	}
+}
+
 func TestSMBSettingsTransactionPersistsOrRestores(t *testing.T) {
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "testparm"), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
