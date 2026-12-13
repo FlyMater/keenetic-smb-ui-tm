@@ -27,6 +27,7 @@ function fixture(fail, confirm = false) {
       listen_ip: '192.168.1.250', bind_device: 'br0', server_string: 'Keenetic', share_name: 'all',
       workgroup: 'WORKGROUP', ports: '445', min_protocol: 'SMB2', max_protocol: 'SMB3_11',
       enabled: true, guest_ok: false, share_readonly: false, force_user: true, extra_options: [],
+      auto_disable_entware_samba: false,
     },
     share_path: '/opt/var/keenetic-smb-ui/share',
     locked: { ports: 'Time Machine', share_readonly: 'Folder ACL' },
@@ -85,6 +86,16 @@ test('advanced options are saved and loaded one per line', async () => {
   await ui.save();
   assert.deepEqual(ui.requests[0][2], { extra_options: ['kernel oplocks = yes', 'max log size = 500'] });
   assert.equal(ui.get('smb-extra').value, 'kernel oplocks = yes\nmax log size = 500');
+});
+
+test('automatic standalone Samba resolution is saved on opt-in', async () => {
+  const ui = fixture(false);
+  const checkbox = ui.get('smb-auto-disable-entware');
+  assert.equal(checkbox.checked, false);
+  checkbox.checked = true;
+  await ui.save();
+  assert.deepEqual(ui.requests, [['/api/smb/settings', 'PATCH', { auto_disable_entware_samba: true }]]);
+  assert.equal(checkbox.checked, true);
 });
 
 test('SMB conflicts are shown separately without resetting the settings draft', () => {

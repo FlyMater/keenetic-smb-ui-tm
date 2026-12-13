@@ -80,6 +80,7 @@
   "Минимальный протокол": "Min protocol",
   "Максимальный протокол": "Max protocol",
   "Сервер включён": "Server enabled",
+  "Автоматически отключать отдельную Samba": "Automatically disable standalone Samba",
   "Гостевой доступ": "Guest access",
   "Шара только для чтения": "Share read-only",
   "Запись от root (force user)": "Write as root (force user)",

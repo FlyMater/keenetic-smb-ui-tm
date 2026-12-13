@@ -459,6 +459,7 @@ const smbFields = {
   listen_ip: 'smb-ip', bind_device: 'smb-dev', ports: 'smb-ports', share_name: 'smb-share',
   server_string: 'smb-name', workgroup: 'smb-wg', min_protocol: 'smb-min', max_protocol: 'smb-max',
   enabled: 'smb-enabled', guest_ok: 'smb-guest', share_readonly: 'smb-sharero',
+  auto_disable_entware_samba: 'smb-auto-disable-entware',
   force_user: 'smb-forceuser', extra_options: 'smb-extra',
 };
 const smbProtocols = ['SMB2', 'SMB2_02', 'SMB2_10', 'SMB3_00', 'SMB3_02', 'SMB3', 'SMB3_11'];

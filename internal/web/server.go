@@ -438,7 +438,7 @@ func (s *Server) handleService(w http.ResponseWriter, r *http.Request) {
 	switch action {
 	case "start", "restart":
 		if s.cfg.SMB.Enabled {
-			if err = s.smb.CheckConflicts(ctx, s.cfg, tmEnabled(s.cfg)); err != nil {
+			if err = s.smb.PrepareStart(ctx, s.cfg, tmEnabled(s.cfg)); err != nil {
 				break
 			}
 		}

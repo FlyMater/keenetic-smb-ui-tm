@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -14,6 +15,39 @@ import (
 	"github.com/FlyMater/keenetic-smb-ui-tm/internal/config"
 	"github.com/FlyMater/keenetic-smb-ui-tm/internal/timemachine"
 )
+
+func TestSMBAutoRecoveryChecksConflictsWithoutDiskSelection(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	cfg := config.Default()
+	dir := t.TempDir()
+	cfg.Paths.ConfigFile = filepath.Join(dir, "config.json")
+	cfg.Paths.SambaPidDir = filepath.Join(dir, "pids")
+	cfg.SMB.ListenIP = "127.0.0.1"
+	cfg.SMB.Ports = strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+	cfg.SMB.Enabled = true
+	server, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.cancel()
+
+	if err := server.reconcileTimeMachine(context.Background(), false, false); err != nil {
+		t.Fatalf("recovery attempted with option disabled: %v", err)
+	}
+	cfg.SMB.AutoDisableEntwareSamba = true
+	if err := server.reconcileTimeMachine(context.Background(), false, false); err == nil ||
+		!strings.Contains(err.Error(), "conflicts with") {
+		t.Fatalf("recovery did not check the blocked port: %v", err)
+	}
+	server.tm.paused = true
+	if err := server.reconcileTimeMachine(context.Background(), false, false); err != nil {
+		t.Fatalf("recovery attempted after a manual stop: %v", err)
+	}
+}
 
 func TestSMBConflictAfterFormatPreviewStopsBeforeWriting(t *testing.T) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")

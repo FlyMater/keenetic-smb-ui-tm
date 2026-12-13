@@ -316,21 +316,27 @@ func (s *Server) reconfigureSamba(ctx context.Context, syncUsers bool) error {
 }
 
 func (s *Server) reconcileTimeMachine(ctx context.Context, force, syncUsers bool) error {
-	if s.tm.recoveryError != "" || (!force && (s.tm.paused || !s.cfg.SMB.Enabled || !hasDiskSelection(s.cfg))) {
+	if s.tm.recoveryError != "" || (!force && (s.tm.paused || !s.cfg.SMB.Enabled)) {
+		return nil
+	}
+	selected := hasDiskSelection(s.cfg)
+	autoRecover := s.cfg.SMB.AutoDisableEntwareSamba && !s.cfg.Web.ReadOnly
+	if !force && !selected && (!autoRecover || s.smb.Running()) {
 		return nil
 	}
 	cfg := s.cfg.Snapshot()
 	var next diskBindings
 	var statuses map[string]string
 	var scanErr error
-	if cfg.SMB.Enabled && !s.tm.paused && hasDiskSelection(&cfg) {
+	if cfg.SMB.Enabled && !s.tm.paused && selected {
 		var keep diskBindings
 		if !force {
 			keep = s.tm.bindings
 		}
 		next, statuses, scanErr = s.openDiskBindings(ctx, &cfg, nil, nil, "", nil, keep)
 	}
-	return s.applyDiskScan(ctx, &cfg, next, statuses, scanErr, force, syncUsers, s.smb.Running())
+	running := s.smb.Running()
+	return s.applyDiskScan(ctx, &cfg, next, statuses, scanErr, force, syncUsers || (autoRecover && !running), running)
 }
 
 func (s *Server) applyDiskScan(ctx context.Context, cfg *config.Config, next diskBindings, statuses map[string]string,
@@ -371,7 +377,7 @@ func (s *Server) applyDiskScan(ctx context.Context, cfg *config.Config, next dis
 	}
 	previous := s.tm.bindings
 	if cfg.SMB.Enabled && !s.tm.paused {
-		if err := s.smb.CheckConflicts(ctx, cfg, tmEnabled(cfg)); err != nil {
+		if err := s.smb.PrepareStart(ctx, cfg, tmEnabled(cfg)); err != nil {
 			next.close(false)
 			return err
 		}

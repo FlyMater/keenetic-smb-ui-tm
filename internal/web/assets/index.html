@@ -116,6 +116,7 @@
                 <label class="check" title="Записывать от root — иначе обычные пользователи не смогут писать в root-овые каталоги агрегированной шары"><input type="checkbox" id="smb-forceuser"> Запись от root (force user)</label>
               </div>
               <p class="hint hidden" id="smb-acl-lock"><span id="smb-acl-reason"></span> <a href="#acl">Доступ к папкам</a></p>
+              <label class="check"><input type="checkbox" id="smb-auto-disable-entware"> Автоматически отключать отдельную Samba</label>
               <label class="mtop">Дополнительные параметры smb.conf (по одному на строку)
                 <textarea id="smb-extra" rows="4" placeholder="kernel oplocks = yes&#10;veto files = /Thumbs.db/"></textarea>
               </label>

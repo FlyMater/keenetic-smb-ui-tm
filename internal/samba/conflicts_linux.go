@@ -367,11 +367,7 @@ func (c entwareSMBConfigView) mayOverlap(endpoint smbEndpoint) bool {
 	})
 }
 
-func (m *Manager) ResolveConflicts(ctx context.Context, cfg *config.Config, id string) error {
-	endpoint, err := configuredSMBEndpoint(cfg, true)
-	if err != nil {
-		return err
-	}
+func resolveSMBConflicts(ctx context.Context, cfg *config.Config, endpoint smbEndpoint, id string) error {
 	state, err := inspectEntwareSMB(ctx, cfg, endpoint)
 	if err != nil {
 		return err
