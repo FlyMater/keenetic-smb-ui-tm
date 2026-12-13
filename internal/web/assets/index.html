@@ -297,7 +297,15 @@
     </section>
 
     <section class="view" id="view-logs">
-      <article class="card wide"><h3>samba.log</h3><pre id="logs" class="code"></pre></article>
+      <article class="card wide">
+        <h3>samba.log</h3>
+        <label class="check">
+          <input type="checkbox" role="switch" id="logs-debug" aria-describedby="logs-debug-msg" disabled>
+          Расширенный режим
+        </label>
+        <p class="hint" id="logs-debug-msg" aria-live="polite"></p>
+        <pre id="logs" class="code"></pre>
+      </article>
     </section>
 
     <section class="view" id="view-settings">

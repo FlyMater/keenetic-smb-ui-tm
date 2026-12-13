@@ -274,6 +274,13 @@ func (s *Server) installSMBSettings(ctx context.Context, cfg *config.Config, bin
 func (s *Server) applySMBSettings(ctx context.Context, old, next *config.Config, tx *samba.Transaction,
 	install func(context.Context, *config.Config, diskBindings) error) (result error) {
 	wasRunning, wasPaused := s.smb.Running(), s.tm.paused
+	changingDebug := old.SMB.DebugLogging != next.SMB.DebugLogging
+	if changingDebug && !wasRunning {
+		return s.cfg.Update(func(cfg *config.Config) error {
+			cfg.SMB.DebugLogging = next.SMB.DebugLogging
+			return nil
+		})
+	}
 	paused := wasPaused && old.SMB.Enabled
 	previous, bindings := s.tm.bindings, s.tm.bindings
 	statuses := s.tm.diskErrors
@@ -302,6 +309,11 @@ func (s *Server) applySMBSettings(ctx context.Context, old, next *config.Config,
 		return err
 	}
 
+	if changingDebug {
+		if count, known := s.smb.SessionCount(ctx); !known || count != 0 {
+			return errSMBDebugSessions
+		}
+	}
 	if err := tx.Prepare(); err != nil {
 		return err
 	}

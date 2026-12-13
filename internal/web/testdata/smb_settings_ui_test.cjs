@@ -118,3 +118,54 @@ test('only explicit conflict confirmation sends the selected report ID', async (
     assert.deepEqual(ui.requests, confirm ? [['/api/smb/conflicts/resolve', 'POST', { id: 'checked' }]] : []);
   }
 });
+
+test('extended logging waits for confirmation and restores the switch after a rejected change', async () => {
+  const control = {};
+  const message = {};
+  const logs = {};
+  let readonly = false;
+  let resolveChange;
+  let rejectChange;
+  const context = vm.createContext({
+    document: {
+      addEventListener() {},
+      getElementById: (id) => ({ 'logs-debug': control, 'logs-debug-msg': message, logs })[id],
+    },
+    request: async (url, options) => {
+      if (url === '/api/logs') return 'samba.log';
+      assert.equal(url, '/api/logs/debug');
+      if (!options) return { enabled: false, readonly };
+      assert.equal(options.method, 'PATCH');
+      assert.deepEqual(JSON.parse(options.body), { enabled: control.checked });
+      return new Promise((resolve, reject) => {
+        resolveChange = resolve;
+        rejectChange = reject;
+      });
+    },
+  });
+  vm.runInContext(source + '\napi = request;', context);
+  const update = (enabled) => vm.runInContext(`updateLogDebug(${enabled})`, context);
+  await update();
+  assert.equal(control.checked, false);
+  assert.equal(control.disabled, false);
+  control.checked = true;
+  const enable = update(true);
+  assert.equal(control.disabled, true);
+  resolveChange({ enabled: true, readonly: false });
+  await enable;
+  assert.equal(control.checked, true);
+  await new Promise(setImmediate);
+  assert.equal(logs.textContent, 'samba.log');
+
+  control.checked = false;
+  const disable = update(false);
+  rejectChange(new Error('SMB session still active'));
+  await disable;
+  assert.equal(control.checked, true);
+  assert.equal(control.disabled, false);
+  assert.match(message.textContent, /SMB session still active/);
+
+  readonly = true;
+  await update();
+  assert.equal(control.disabled, true);
+});
