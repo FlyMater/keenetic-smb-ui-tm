@@ -88,6 +88,7 @@ func New(cfg *config.Config) (*Server, error) {
 	mux.HandleFunc("/api/fs/mkdir", s.auth(s.handleFSMkdir))
 	mux.HandleFunc("/api/ndms/users", s.auth(s.handleNDMSUsers))
 	mux.HandleFunc("/api/logs", s.auth(s.handleLogs))
+	mux.HandleFunc("/api/logs/debug", s.auth(s.handleLogDebug))
 	mux.HandleFunc("/api/update", s.auth(s.handleUpdate))
 	mux.HandleFunc("/api/local-disks", s.auth(s.handleLocalDisks))
 	mux.HandleFunc("/api/local-disks/smart", s.localDiskSMART(timemachine.USBDeviceForSMART, readSMART))
@@ -336,6 +337,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			}
 			incoming.TimeMachine, incoming.LocalDisks = c.TimeMachine, c.LocalDisks
 			incoming.SMB.AggregateDisabled = c.SMB.AggregateDisabled
+			incoming.SMB.DebugLogging = c.SMB.DebugLogging
 			if tmEnabled(c) {
 				if incoming.Paths != c.Paths || incoming.SMB.ListenIP != c.SMB.ListenIP ||
 					incoming.SMB.BindDevice != c.SMB.BindDevice || incoming.SMB.Ports != c.SMB.Ports {

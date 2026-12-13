@@ -91,7 +91,10 @@ function show(view) {
   document.querySelectorAll('.view').forEach((s) => s.classList.toggle('active', s.id === `view-${view}`));
   $('title').textContent = VIEW_TITLES[view] || view;
   updateToolbar(view);
-  if (view === 'logs') loadLogs();
+  if (view === 'logs') {
+    loadLogs();
+    updateLogDebug();
+  }
   if (view === 'acl') loadAcl();
   if (view === 'smb') {
     restoreDiskFormatStatus();
@@ -1088,15 +1091,42 @@ async function loadAcl(force) {
   }
 }
 
-async function loadLogs() {  try {
+async function loadLogs() {
+  try {
     $('logs').textContent = await api('/api/logs');
   } catch (e) {
     $('logs').textContent = 'Лог недоступен: ' + e.message;
   }
 }
 
+let logDebugSettings;
+let logDebugBusy = false;
+
+async function updateLogDebug(enabled) {
+  if (logDebugBusy) return;
+  const control = $('logs-debug');
+  const message = $('logs-debug-msg');
+  logDebugBusy = true;
+  control.disabled = true;
+  message.textContent = '';
+  try {
+    logDebugSettings = enabled === undefined
+      ? await api('/api/logs/debug')
+      : await api('/api/logs/debug', { method: 'PATCH', body: JSON.stringify({ enabled }) });
+    if (enabled !== undefined) loadLogs();
+  } catch (error) {
+    if (enabled === undefined) logDebugSettings = undefined;
+    message.textContent = t('Ошибка: ') + t(error.message);
+  } finally {
+    control.checked = logDebugSettings?.enabled ?? false;
+    control.disabled = !logDebugSettings || logDebugSettings.readonly;
+    logDebugBusy = false;
+  }
+}
+
 async function boot() {
   $('login-form').addEventListener('submit', doLogin);
+  $('logs-debug').addEventListener('change', (event) => updateLogDebug(event.target.checked));
   await initI18n();
   try {
     const s = await fetch('/api/session', { credentials: 'same-origin' }).then((r) => r.json());

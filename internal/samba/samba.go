@@ -54,7 +54,9 @@ func RenderDisks(cfg *config.Config, targets map[string]string, local map[string
 	fmt.Fprintf(&b, "   bind interfaces only = yes\n")
 	fmt.Fprintf(&b, "   smb ports = %s\n", orDefault(s.Ports, "445"))
 	fmt.Fprintf(&b, "   log file = /opt/var/keenetic-smb-ui/log/samba.log\n")
-	fmt.Fprintf(&b, "   max log size = 1024\n")
+	if !s.DebugLogging {
+		fmt.Fprintln(&b, "   max log size = 1024")
+	}
 	fmt.Fprintf(&b, "   load printers = no\n")
 	fmt.Fprintf(&b, "   printing = bsd\n")
 	fmt.Fprintf(&b, "   disable spoolss = yes\n")
@@ -77,6 +79,10 @@ func RenderDisks(cfg *config.Config, targets map[string]string, local map[string
 			continue
 		}
 		fmt.Fprintf(&b, "   %s\n", opt)
+	}
+	if s.DebugLogging {
+		fmt.Fprintln(&b, "   log level = 1 smb2:3 vfs:3")
+		fmt.Fprintln(&b, "   max log size = 4096")
 	}
 	if isolate {
 		fmt.Fprintf(&b, "   multicast dns register = no\n")

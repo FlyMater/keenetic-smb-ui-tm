@@ -53,6 +53,7 @@ type SMB struct {
 	Users             []User   `json:"users"`
 	GuestOK           bool     `json:"guest_ok"`
 	ExtraOptions      []string `json:"extra_options,omitempty"`
+	DebugLogging      bool     `json:"debug_logging,omitempty"`
 
 	AutoDisableEntwareSamba bool `json:"auto_disable_entware_samba,omitempty"`
 }

@@ -19,6 +19,30 @@ func testConfig(t *testing.T) *config.Config {
 	return cfg
 }
 
+func TestRenderDebugLoggingOverridesCustomOptions(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.SMB.ExtraOptions = []string{"debuglevel = 2", "max log size = 512"}
+	targets := map[string]string{"123": filepath.Join(t.TempDir(), "volume")}
+	ordinary := RenderDisks(cfg, targets, nil)
+
+	cfg.SMB.DebugLogging = true
+	extended := RenderDisks(cfg, targets, nil)
+	for custom, override := range map[string]string{
+		"debuglevel = 2":     "log level = 1 smb2:3 vfs:3",
+		"max log size = 512": "max log size = 4096",
+	} {
+		if strings.Contains(ordinary, override) || !strings.Contains(ordinary, custom) ||
+			strings.Index(extended, custom) < 0 || strings.Index(extended, override) <= strings.Index(extended, custom) {
+			t.Errorf("expected %q only in debug mode, after %q", override, custom)
+		}
+	}
+
+	cfg.SMB.DebugLogging = false
+	if restored := RenderDisks(cfg, targets, nil); restored != ordinary {
+		t.Fatal("original logging settings were not restored")
+	}
+}
+
 func TestFriendlyUSBFolderShareRespectsExistingNames(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.TimeMachine.Share = "USB-Archive-2"
