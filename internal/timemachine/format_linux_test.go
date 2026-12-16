@@ -6,11 +6,102 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestWholeDiskGPTRequiresPartitionWipe(t *testing.T) {
+	dir := t.TempDir()
+	sfdisk := filepath.Join(dir, "sfdisk")
+	if err := os.WriteFile(sfdisk, []byte("#!/bin/sh\n[ \"$1\" = --help ] || exit 99\nprintf '%s\\n' ' -w, --wipe <mode>'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPartitionWipeSupport(context.Background(), sfdisk); err == nil || !strings.Contains(err.Error(), "--wipe-partitions") {
+		t.Fatalf("sfdisk without partition wipe support was accepted: %v", err)
+	}
+}
+
+func TestWholeDiskGPTRemovesOldSignaturesBeforeReread(t *testing.T) {
+	tools := make(map[string]string)
+	for _, name := range []string{"sfdisk", "blkid"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Skipf("%s is unavailable", name)
+		}
+		tools[name] = path
+	}
+	ctx := context.Background()
+	const diskSize = 96 << 20
+	for _, spec := range formatSpecs {
+		t.Run(spec.name, func(t *testing.T) {
+			mkfs, err := exec.LookPath(spec.tool)
+			if err != nil {
+				t.Skipf("%s is unavailable", spec.tool)
+			}
+			dir := t.TempDir()
+			file, err := os.Create(filepath.Join(dir, "disk.img"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			if err := file.Truncate(diskSize); err != nil {
+				t.Fatal(err)
+			}
+			sysfs := filepath.Join(dir, "sda")
+			if err := os.MkdirAll(filepath.Join(sysfs, "queue"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(sysfs, "queue", "logical_block_size"), []byte("512\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			plan := preparedFormat{
+				disk:  usbDisk{usbBlock: usbBlock{USBDevice: USBDevice{Name: "sda", Size: diskSize}, sysfs: sysfs}},
+				tools: tools, spec: spec,
+			}
+			table, err := plan.writeWholeDiskGPT(ctx, file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			part := table.Partitions[0]
+			fs, err := os.Create(filepath.Join(dir, "filesystem.img"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer fs.Close()
+			if err := fs.Truncate(int64(part.Size * table.SectorSize)); err != nil {
+				t.Fatal(err)
+			}
+			args := append([]string(nil), spec.args...)
+			if spec.name == "ext4" || spec.name == "ntfs" {
+				args = append(args, "-F")
+			}
+			if out, err := blockCommand(ctx, mkfs, fs, "", append(args, blockArgument)...); err != nil {
+				t.Fatalf("create old filesystem: %v\n%s", err, out)
+			}
+			if _, err := fs.Seek(0, io.SeekStart); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.Copy(io.NewOffsetWriter(file, int64(part.Start*table.SectorSize)), fs); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := verifyWholeDiskGPT(ctx, tools, file, "sda", diskSize, 512, spec); err == nil ||
+				!strings.Contains(err.Error(), "Old signatures remain") {
+				t.Fatalf("old filesystem was not rejected before reread: %v", err)
+			}
+			after, err := plan.writeWholeDiskGPT(ctx, file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Partitions[0].Start != part.Start || after.Partitions[0].Size != part.Size {
+				t.Fatalf("the new partition moved away from the test signature: %+v", after)
+			}
+		})
+	}
+}
 
 func TestFormatRejectsUnidentifiedSwap(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "detached") + `\040(deleted)`
