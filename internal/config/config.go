@@ -55,7 +55,7 @@ type SMB struct {
 	ExtraOptions      []string `json:"extra_options,omitempty"`
 	DebugLogging      bool     `json:"debug_logging,omitempty"`
 
-	AutoDisableEntwareSamba bool `json:"auto_disable_entware_samba,omitempty"`
+	AutoDisableEntwareSamba bool `json:"auto_disable_entware_samba"`
 }
 
 // Web holds HTTP UI settings.
@@ -154,6 +154,7 @@ func Default() *Config {
 			Users: []User{
 				{Name: "admin", Password: "1235467890", Enabled: true},
 			},
+			AutoDisableEntwareSamba: true,
 		},
 		Stats: Stats{IntervalSec: 5, HistoryLen: 120},
 		Paths: Paths{

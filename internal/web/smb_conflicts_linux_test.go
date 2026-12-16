@@ -29,6 +29,7 @@ func TestSMBAutoRecoveryChecksConflictsWithoutDiskSelection(t *testing.T) {
 	cfg.SMB.ListenIP = "127.0.0.1"
 	cfg.SMB.Ports = strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
 	cfg.SMB.Enabled = true
+	cfg.SMB.AutoDisableEntwareSamba = false
 	server, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
