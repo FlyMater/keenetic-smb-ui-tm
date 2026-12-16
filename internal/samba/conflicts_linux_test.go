@@ -2,15 +2,75 @@ package samba
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/FlyMater/keenetic-smb-ui-tm/internal/config"
 )
+
+func TestDisableEntwareSMBAutostart(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "S91smb")
+	backup := t.TempDir()
+	writeScript := func(contents string, mode os.FileMode) fsIdentity {
+		t.Helper()
+		if err := os.WriteFile(script, []byte(contents), mode); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Lstat(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return smbFileIdentity(info)
+	}
+	stop := func() error {
+		if _, err := os.Lstat(script); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("script remained in init directory while stopping: %v", err)
+		}
+		return nil
+	}
+	original := writeScript("old non-executable script", 0644)
+	if err := disableEntwareSMBAutostart(script, backup, original, stop); err != nil {
+		t.Fatal(err)
+	}
+	reinstalled := writeScript("package restored the script", 0755)
+	stopErr := errors.New("stop failed")
+	if err := disableEntwareSMBAutostart(script, backup, reinstalled, func() error { return stopErr }); !errors.Is(err, stopErr) {
+		t.Fatalf("stop error was lost: %v", err)
+	}
+	info, err := os.Lstat(script)
+	if err != nil || smbFileIdentity(info) != reinstalled {
+		t.Fatalf("package script was not restored with its original identity: %v", err)
+	}
+	if err := disableEntwareSMBAutostart(script, backup, reinstalled, stop); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := filepath.Glob(filepath.Join(backup, "*", "S91smb"))
+	if err != nil || len(saved) != 2 {
+		t.Fatalf("expected two distinct backups, got %v: %v", saved, err)
+	}
+	contents := make(map[string]os.FileMode)
+	for _, path := range saved {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		contents[string(data)] = info.Mode()
+	}
+	if contents["old non-executable script"] != original.mode || contents["package restored the script"] != reinstalled.mode {
+		t.Fatalf("backup contents or permissions changed: %v", contents)
+	}
+}
 
 func TestSMBConflictEndpoint(t *testing.T) {
 	cfg := config.Default()

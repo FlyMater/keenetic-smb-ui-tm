@@ -72,9 +72,16 @@ func TestSMBSettingsPatchRestrictions(t *testing.T) {
 }
 
 func TestSMBAutoDisableEntwareSambaPreference(t *testing.T) {
-	cfg := config.Default()
-	cfg.Paths.ConfigFile = filepath.Join(t.TempDir(), "config.json")
-	if err := cfg.Save(); err != nil {
+	path := filepath.Join(t.TempDir(), "config.json")
+	fresh, err := config.Load(path)
+	if err != nil || !fresh.SMB.AutoDisableEntwareSamba {
+		t.Fatalf("new installation must enable automatic conflict resolution: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(`{"smb":{"enabled":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
 		t.Fatal(err)
 	}
 	server, err := New(cfg)
@@ -86,7 +93,7 @@ func TestSMBAutoDisableEntwareSambaPreference(t *testing.T) {
 		method, body string
 		want         bool
 	}{
-		{http.MethodGet, "", false},
+		{http.MethodGet, "", true},
 		{http.MethodPatch, `{"auto_disable_entware_samba":true}`, true},
 		{http.MethodPatch, `{}`, true},
 		{http.MethodPatch, `{"auto_disable_entware_samba":false}`, false},

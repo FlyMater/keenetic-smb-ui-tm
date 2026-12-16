@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -24,6 +25,7 @@ import (
 
 const (
 	entwareSMBScript = "/opt/etc/init.d/S91smb"
+	entwareSMBBackup = "/opt/etc/keenetic-smb-ui"
 	entwareSMBConfig = "/opt/etc/samba/smb.conf"
 	entwareSMBPID    = "/opt/var/run/samba/smbd.pid"
 	entwareSMBBinary = "/opt/sbin/smbd"
@@ -244,7 +246,7 @@ func inspectEntwareSMB(ctx context.Context, cfg *config.Config, endpoint smbEndp
 	if err != nil && !errors.Is(err, os.ErrNotExist) || configErr != nil && !errors.Is(configErr, os.ErrNotExist) {
 		return state, errors.New(errInspectSMB)
 	}
-	if errors.Is(configErr, os.ErrNotExist) || (!entwareConflict && (info == nil || info.Mode().Perm()&0100 == 0)) {
+	if errors.Is(configErr, os.ErrNotExist) || (!entwareConflict && info == nil) {
 		return state, nil
 	}
 	if info != nil {
@@ -269,8 +271,8 @@ func inspectEntwareSMB(ctx context.Context, cfg *config.Config, endpoint smbEndp
 		}
 	}
 	configKnown := testErr == nil && rawErr == nil && effective.options != nil && !externalEntwareSMBConfig(string(raw))
-	state.report.Autostart = info != nil && info.Mode().Perm()&0100 != 0 &&
-		(!configKnown || effective.mayOverlap(endpoint))
+	// Keenetic can pass init scripts to a shell even without the executable bit.
+	state.report.Autostart = info != nil && (!configKnown || effective.mayOverlap(endpoint))
 	if !entwareConflict && !state.report.Autostart {
 		return state, nil
 	}
@@ -375,25 +377,49 @@ func resolveSMBConflicts(ctx context.Context, cfg *config.Config, endpoint smbEn
 	if id == "" || id != state.report.ID {
 		return errors.New("Samba conflict changed. Check again")
 	}
-	fd, err := syscall.Open(entwareSMBScript, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	return disableEntwareSMBAutostart(entwareSMBScript, entwareSMBBackup, state.script, func() error {
+		if state.process.pid == 0 {
+			return nil
+		}
+		return stopEntwareSMB(ctx, endpoint, state.process)
+	})
+}
+
+func disableEntwareSMBAutostart(script, backupRoot string, expected fsIdentity, stop func() error) error {
+	fd, err := syscall.Open(script, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
-	file := os.NewFile(uintptr(fd), entwareSMBScript)
+	file := os.NewFile(uintptr(fd), script)
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || smbFileIdentity(info) != state.script {
+	if err != nil || smbFileIdentity(info) != expected {
 		return errors.New("Samba conflict changed. Check again")
 	}
-	if err := file.Chmod(info.Mode().Perm() &^ 0111); err != nil {
+	dir, err := os.MkdirTemp(backupRoot, "entware-samba-disabled-")
+	if err != nil {
 		return err
 	}
-	if state.process.pid == 0 {
-		return nil
+	defer os.Remove(dir) // Keep directories that contain a saved script.
+	saved := filepath.Join(dir, filepath.Base(script))
+	if err := os.Rename(script, saved); err != nil {
+		return err
 	}
-	if err := stopEntwareSMB(ctx, endpoint, state.process); err != nil {
-		return errors.Join(err, file.Chmod(info.Mode().Perm()))
+	restore := func(cause error) error {
+		// Linking restores the original inode without replacing a new package script.
+		if err := os.Link(saved, script); err != nil {
+			return errors.Join(cause, fmt.Errorf("cannot restore Entware Samba startup script, saved at %s: %w", saved, err))
+		}
+		return errors.Join(cause, os.Remove(saved))
 	}
+	moved, err := os.Lstat(saved)
+	if err != nil || smbFileIdentity(moved) != expected {
+		return restore(errors.New("Samba conflict changed. Check again"))
+	}
+	if err := stop(); err != nil {
+		return restore(err)
+	}
+	log.Printf("Saved standalone Entware Samba startup script at %s", saved)
 	return nil
 }
 
