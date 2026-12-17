@@ -56,6 +56,8 @@
   "USB storage has a busy or unrecognized mount": "USB-накопитель занят или смонтирован неизвестным способом",
   "Unsupported Time Machine filesystem": "Файловая система не поддерживается для Time Machine",
   "Cannot verify the USB partition table": "Не удалось проверить таблицу разделов USB-диска",
+  "Whole disk formatting requires sfdisk with --wipe-partitions support": "Для форматирования всего диска нужен sfdisk с поддержкой --wipe-partitions",
+  "Old signatures remain on the new USB partition": "На новом разделе USB-диска остались старые сигнатуры",
   "Only GPT and MBR partitions can be formatted individually": "Форматирование отдельного раздела поддерживается для GPT и MBR",
   "An extended MBR partition cannot be formatted individually": "Нельзя форматировать контейнер расширенного раздела MBR",
   "Cannot verify the new filesystem": "Не удалось проверить новую файловую систему",

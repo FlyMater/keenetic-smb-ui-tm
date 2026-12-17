@@ -241,10 +241,11 @@ func blockCommand(ctx context.Context, tool string, file *os.File, input string,
 
 const blockArgument = "<block device>"
 
-func probeBlock(ctx context.Context, blkid string, file *os.File) (string, error) {
+func probeBlock(ctx context.Context, blkid string, file *os.File, options ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	out, err := blockCommand(ctx, blkid, file, "", "-p", "-o", "export", blockArgument)
+	args := append([]string{"-p", "-o", "export"}, options...)
+	out, err := blockCommand(ctx, blkid, file, "", append(args, blockArgument)...)
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == 2 && len(out) == 0 {
 		return "", nil
@@ -440,6 +441,11 @@ func prepareFormat(ctx context.Context, target FormatTarget, guard FormatProtect
 	if reason := formats[index].Reason; reason != "" {
 		return preparedFormat{}, errors.New(reason)
 	}
+	if target.Partition == "" {
+		if err := checkPartitionWipeSupport(ctx, tools["sfdisk"]); err != nil {
+			return preparedFormat{}, err
+		}
+	}
 	mounts, err := currentMounts()
 	if err != nil {
 		return preparedFormat{}, err
@@ -495,7 +501,12 @@ func prepareFormat(ctx context.Context, target FormatTarget, guard FormatProtect
 		}
 	}
 	if target.Partition != "" {
-		table, err := partitionTable(ctx, tools["sfdisk"], disk.usbBlock)
+		file, err := disk.open(syscall.O_RDONLY)
+		if err != nil {
+			return preparedFormat{}, err
+		}
+		table, err := partitionTable(ctx, tools["sfdisk"], file, disk.Name, disk.logicalSectorSize())
+		file.Close()
 		if err != nil {
 			return preparedFormat{}, err
 		}
@@ -514,6 +525,8 @@ func prepareFormat(ctx context.Context, target FormatTarget, guard FormatProtect
 type diskTable struct {
 	Label      string
 	SectorSize uint64
+	FirstLBA   uint64
+	LastLBA    uint64
 	Partitions []struct {
 		Node  string
 		Type  string
@@ -523,25 +536,74 @@ type diskTable struct {
 	raw string
 }
 
-func partitionTable(ctx context.Context, sfdisk string, disk usbBlock) (diskTable, error) {
-	var table diskTable
-	file, err := disk.open(syscall.O_RDONLY)
-	if err != nil {
-		return table, err
-	}
-	defer file.Close()
+func (b usbBlock) logicalSectorSize() uint64 {
+	size, _ := strconv.ParseUint(sysValue(filepath.Join(b.sysfs, "queue"), "logical_block_size"), 10, 64)
+	return size
+}
+
+func partitionTable(ctx context.Context, sfdisk string, file *os.File, diskName string, logicalSectorSize uint64) (diskTable, error) {
 	out, err := blockCommand(ctx, sfdisk, file, "", "--json", blockArgument)
 	var result struct{ PartitionTable diskTable }
 	if err != nil || json.Unmarshal(out, &result) != nil {
-		return table, errors.New("Cannot verify the USB partition table")
+		return diskTable{}, errors.New("Cannot verify the USB partition table")
 	}
-	table = result.PartitionTable
+	table := result.PartitionTable
 	if table.SectorSize == 0 {
-		table.SectorSize, _ = strconv.ParseUint(sysValue(filepath.Join(disk.sysfs, "queue"), "logical_block_size"), 10, 64)
+		table.SectorSize = logicalSectorSize
 	}
 	table.raw = string(out)
 	// sfdisk may include the inherited descriptor's process-specific path.
-	table.raw = strings.ReplaceAll(table.raw, "/proc/self/fd/3", "/dev/"+disk.Name)
+	table.raw = strings.ReplaceAll(table.raw, "/proc/self/fd/3", "/dev/"+diskName)
+	return table, nil
+}
+
+func checkPartitionWipeSupport(ctx context.Context, sfdisk string) error {
+	cmd := exec.CommandContext(ctx, sfdisk, "--help")
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	out, err := cmd.Output()
+	if err != nil || !slices.Contains(strings.Fields(string(out)), "--wipe-partitions") {
+		return errors.New("Whole disk formatting requires sfdisk with --wipe-partitions support")
+	}
+	return nil
+}
+
+func (plan preparedFormat) writeWholeDiskGPT(ctx context.Context, file *os.File) (diskTable, error) {
+	if err := plan.run(ctx, "sfdisk", file, "label: gpt\n\ntype="+plan.spec.gpt+"\n",
+		"--no-reread", "--no-tell-kernel", "--wipe", "always", "--wipe-partitions", "always", blockArgument); err != nil {
+		return diskTable{}, err
+	}
+	if err := file.Sync(); err != nil {
+		return diskTable{}, err
+	}
+	return verifyWholeDiskGPT(ctx, plan.tools, file, plan.disk.Name, plan.disk.Size, plan.disk.logicalSectorSize(), plan.spec)
+}
+
+func verifyWholeDiskGPT(ctx context.Context, tools map[string]string, file *os.File, diskName string, diskSize, sectorSize uint64, spec formatSpec) (diskTable, error) {
+	badTable := errors.New("Cannot verify the USB partition table")
+	table, err := partitionTable(ctx, tools["sfdisk"], file, diskName, sectorSize)
+	if err != nil {
+		return diskTable{}, err
+	}
+	if table.Label != "gpt" || len(table.Partitions) != 1 || sectorSize == 0 || sectorSize%512 != 0 ||
+		table.SectorSize != sectorSize || diskSize%sectorSize != 0 || table.FirstLBA < 2 ||
+		table.LastLBA >= diskSize/sectorSize || table.FirstLBA > table.LastLBA {
+		return diskTable{}, badTable
+	}
+	part := table.Partitions[0]
+	if !strings.EqualFold(part.Type, spec.gpt) || part.Size == 0 ||
+		part.Start < table.FirstLBA || part.Start > table.LastLBA || part.Size-1 > table.LastLBA-part.Start {
+		return diskTable{}, badTable
+	}
+	// Probe the new range on the still-claimed disk before Keenetic can mount it.
+	signature, err := probeBlock(ctx, tools["blkid"], file,
+		"--offset", strconv.FormatUint(part.Start*sectorSize, 10),
+		"--size", strconv.FormatUint(part.Size*sectorSize, 10))
+	if err != nil {
+		return diskTable{}, err
+	}
+	if signature != "" {
+		return diskTable{}, errors.New("Old signatures remain on the new USB partition")
+	}
 	return table, nil
 }
 
@@ -616,17 +678,6 @@ func (USBFormatter) Format(ctx context.Context, target FormatTarget, guard Forma
 		}
 	}()
 	formatted := plan.selected
-	run := func(tool string, disk *os.File, input string, args ...string) error {
-		out, err := blockCommand(ctx, plan.tools[tool], disk, input, args...)
-		if err != nil {
-			message := strings.TrimSpace(string(out))
-			if len(message) > 1024 {
-				message = message[:1024]
-			}
-			return fmt.Errorf("%s: %w %s", tool, err, message)
-		}
-		return nil
-	}
 	if target.Partition == "" {
 		parent, err := plan.disk.open(syscall.O_RDONLY)
 		if err != nil {
@@ -634,17 +685,16 @@ func (USBFormatter) Format(ctx context.Context, target FormatTarget, guard Forma
 		}
 		defer parent.Close()
 		advance("partitioning", true)
-		err = run("sfdisk", file, "label: gpt\n\ntype="+plan.spec.gpt+"\n",
-			"--no-reread", "--no-tell-kernel", "--wipe", "always", blockArgument)
+		table, err := plan.writeWholeDiskGPT(ctx, file)
 		if err != nil {
 			return result, err
 		}
 		file.Close()
 		// The kernel must claim the device itself to reread the table.
-		if err := run("blockdev", parent, "", "--rereadpt", blockArgument); err != nil {
+		if err := plan.run(ctx, "blockdev", parent, "", "--rereadpt", blockArgument); err != nil {
 			return result, err
 		}
-		part, err := waitForNewPartition(ctx, plan.disk, plan.tools["sfdisk"], plan.spec)
+		part, err := waitForNewPartition(ctx, plan.disk, table, plan.spec)
 		if err != nil {
 			return result, err
 		}
@@ -660,7 +710,7 @@ func (USBFormatter) Format(ctx context.Context, target FormatTarget, guard Forma
 		}
 		defer parent.Close()
 		advance("partitioning", true)
-		if err := run("sfdisk", parent, "", "--no-reread", "--no-tell-kernel",
+		if err := plan.run(ctx, "sfdisk", parent, "", "--no-reread", "--no-tell-kernel",
 			"--part-type", blockArgument, plan.selected.number, plan.changeType); err != nil {
 			return result, err
 		}
@@ -668,7 +718,7 @@ func (USBFormatter) Format(ctx context.Context, target FormatTarget, guard Forma
 	advance("formatting", true)
 	// wipefs would try to take a second exclusive claim without --force.
 	// The selected partition is already held exclusively by this process.
-	if err := run("wipefs", file, "", "--all", "--force", blockArgument); err != nil {
+	if err := plan.run(ctx, "wipefs", file, "", "--all", "--force", blockArgument); err != nil {
 		return result, err
 	}
 	if plan.spec.name == "ext4" {
@@ -681,7 +731,7 @@ func (USBFormatter) Format(ctx context.Context, target FormatTarget, guard Forma
 		file.Close()
 		file = pinned
 	}
-	if err := run(plan.spec.tool, file, "", append(slices.Clone(plan.spec.args), blockArgument)...); err != nil {
+	if err := plan.run(ctx, plan.spec.tool, file, "", append(slices.Clone(plan.spec.args), blockArgument)...); err != nil {
 		return result, err
 	}
 	if err := file.Sync(); err != nil {
@@ -749,16 +799,21 @@ func (r FormatResult) NotifyMountManager() error {
 	return err
 }
 
-func waitForNewPartition(ctx context.Context, disk usbDisk, sfdisk string, spec formatSpec) (usbBlock, error) {
+func (plan preparedFormat) run(ctx context.Context, tool string, file *os.File, input string, args ...string) error {
+	out, err := blockCommand(ctx, plan.tools[tool], file, input, args...)
+	if err != nil {
+		message := strings.TrimSpace(string(out))
+		if len(message) > 1024 {
+			message = message[:1024]
+		}
+		return fmt.Errorf("%s: %w %s", tool, err, message)
+	}
+	return nil
+}
+
+func waitForNewPartition(ctx context.Context, disk usbDisk, table diskTable, spec formatSpec) (usbBlock, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	table, err := partitionTable(ctx, sfdisk, disk.usbBlock)
-	if err != nil {
-		return usbBlock{}, err
-	}
-	if table.Label != "gpt" || len(table.Partitions) != 1 {
-		return usbBlock{}, errors.New("Cannot verify the USB partition table")
-	}
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
